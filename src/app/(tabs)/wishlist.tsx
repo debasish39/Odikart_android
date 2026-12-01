@@ -1242,20 +1242,7 @@ export default function WishlistScreen() {
         <View pointerEvents="none" style={styles.ambientBottom} />
 
         {/* WISHLIST HEADER */}
-        <View style={styles.header}>
-          <Pressable style={styles.backButton} onPress={() => router.back()}>
-            <Ionicons name="arrow-back" size={23} color="#111A4A" />
-          </Pressable>
-          <View style={styles.headerText}>
-            <Text style={styles.title}>
-              My <Text style={styles.titleAccent}>Wishlist</Text>
-            </Text>
-            <Text style={styles.subtitle}>
-              {products.length} saved {products.length === 1 ? "item" : "items"}
-              <Text style={styles.subtitleHeart}> ♥</Text>
-            </Text>
-          </View>
-        </View>
+       
 
         {!cacheReady || loading ? (
           <FlatList

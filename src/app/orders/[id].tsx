@@ -488,7 +488,9 @@ export default function OrderDetailsScreen() {
   >([]);
   const [selectedReviewProductId, setSelectedReviewProductId] = useState("");
   const [submittingReview, setSubmittingReview] = useState(false);
-  const [reviewSubmitted, setReviewSubmitted] = useState(false);
+  const [reviewSubmittedProductIds, setReviewSubmittedProductIds] = useState<
+    string[]
+  >([]);
   const [addressModalVisible, setAddressModalVisible] = useState(false);
   const [savingAddress, setSavingAddress] = useState(false);
   const [addressDraft, setAddressDraft] = useState<Address>({});
@@ -736,6 +738,17 @@ export default function OrderDetailsScreen() {
     }))
     .filter((entry) => /^[a-f\d]{24}$/i.test(entry.productId));
 
+  const activeReviewProductId =
+    selectedReviewProductId || reviewableItems[0]?.productId || "";
+  const hasReviewedActiveProduct = reviewSubmittedProductIds.includes(
+    activeReviewProductId,
+  );
+  const allReviewableProductsReviewed =
+    reviewableItems.length > 0 &&
+    reviewableItems.every(({ productId }) =>
+      reviewSubmittedProductIds.includes(productId),
+    );
+
   const pickReviewImages = async () => {
     if (reviewImages.length >= 5) {
       showDesignedAlert("Image limit", "You can upload up to 5 review images.");
@@ -852,10 +865,15 @@ export default function OrderDetailsScreen() {
         throw new Error(response?.data?.message || "Review submission failed.");
       }
 
-      setReviewSubmitted(true);
+      setReviewSubmittedProductIds((current) =>
+        current.includes(productId) ? current : [...current, productId],
+      );
+      setReviewRating(0);
+      setReviewComment("");
+      setReviewImages([]);
       showDesignedAlert(
         "Thank you!",
-        "Your product review has been submitted.",
+        "Your product review has been submitted. You can review another purchased product too.",
       );
     } catch (error: any) {
       console.log(
@@ -2085,21 +2103,21 @@ export default function OrderDetailsScreen() {
               </View>
               <View style={{ flex: 1 }}>
                 <Text style={styles.reviewTitle}>
-                  {reviewSubmitted
+                  {allReviewableProductsReviewed
                     ? "Thanks for your feedback!"
-                    : "How was your order?"}
+                    : "How was your purchase?"}
                 </Text>
                 <Text style={styles.reviewSubtitle}>
-                  {reviewSubmitted
-                    ? "Your review has been submitted."
-                    : "Your review helps other Odikart shoppers."}
+                  {allReviewableProductsReviewed
+                    ? "You have reviewed all products in this order."
+                    : "Your review helps other Odikart shoppers choose confidently."}
                 </Text>
               </View>
-              {reviewSubmitted ? (
+              {allReviewableProductsReviewed ? (
                 <Ionicons name="checkmark-circle" size={24} color="#16A34A" />
               ) : null}
             </View>
-            {!reviewSubmitted ? (
+            {!hasReviewedActiveProduct ? (
               <>
                 {reviewableItems.length > 1 ? (
                   <>
@@ -2132,7 +2150,18 @@ export default function OrderDetailsScreen() {
                             >
                               {getItemName(item)}
                             </Text>
-                            {selected ? (
+                            {reviewSubmittedProductIds.includes(productId) ? (
+                              <View style={styles.reviewedBadge}>
+                                <Ionicons
+                                  name="checkmark-circle"
+                                  size={14}
+                                  color="#16A34A"
+                                />
+                                <Text style={styles.reviewedBadgeText}>
+                                  Reviewed
+                                </Text>
+                              </View>
+                            ) : selected ? (
                               <Ionicons
                                 name="checkmark-circle"
                                 size={17}
@@ -2256,7 +2285,15 @@ export default function OrderDetailsScreen() {
                   )}
                 </Pressable>
               </>
-            ) : null}
+            ) : (
+              <View style={styles.reviewSuccessNotice}>
+                <Ionicons name="checkmark-circle" size={20} color="#16A34A" />
+                <Text style={styles.reviewSuccessText}>
+                  You have reviewed this product. Thanks for helping other
+                  shoppers!
+                </Text>
+              </View>
+            )}
           </View>
         ) : null}
 
@@ -3400,6 +3437,26 @@ const styles = StyleSheet.create({
     fontSize: 21,
     fontWeight: "900",
     color: colors.primary,
+  },
+
+  reviewedBadge: { flexDirection: "row", alignItems: "center", gap: 4 },
+  reviewedBadgeText: { fontSize: 10, fontWeight: "800", color: "#16A34A" },
+  reviewSuccessNotice: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 10,
+    padding: 13,
+    borderRadius: 14,
+    backgroundColor: "#F0FDF4",
+    borderWidth: 1,
+    borderColor: "#BBF7D0",
+  },
+  reviewSuccessText: {
+    flex: 1,
+    fontSize: 12,
+    lineHeight: 17,
+    fontWeight: "700",
+    color: "#166534",
   },
 
   reviewCard: {

@@ -22,16 +22,18 @@ import {
   subscribeWishlistFly,
   type WishlistFlySource,
 } from "../utils/wishlistFly";
+import { getHomeThemeColor, subscribeHomeTheme } from "../utils/homeTheme";
 
 const NAV = {
-  primary: "#4F46E5",
-  primaryDark: "#3730A3",
-  activeBg: "#EEF0FF",
-  activeBorder: "#D9D6FE",
   inactive: "#6B7280",
   pill: "rgba(255,255,255,0.97)",
-  border: "#E8E7FF",
-  shadow: "#312E81",
+  border: "#E5E7EB",
+};
+
+const mixWithWhite = (hex: string, amount: number) => {
+  const value = hex.replace("#", "");
+  const channels = [0, 2, 4].map((start) => parseInt(value.slice(start, start + 2), 16));
+  return `#${channels.map((channel) => Math.round(channel + (255 - channel) * amount).toString(16).padStart(2, "0")).join("")}`;
 };
 
 type NavItem = {
@@ -46,10 +48,12 @@ function ShiningTabIcon({
   focused,
   color,
   iconName,
+  accent,
 }: {
   focused: boolean;
   color: string;
   iconName: keyof typeof Ionicons.glyphMap;
+  accent: string;
 }) {
   const scale = useRef(new Animated.Value(1)).current;
   const glowOpacity = useRef(new Animated.Value(0)).current;
@@ -105,7 +109,7 @@ function ShiningTabIcon({
         pointerEvents="none"
         style={[
           styles.iconGlow,
-          { backgroundColor: NAV.primary, opacity: glowOpacity },
+          { backgroundColor: accent, opacity: glowOpacity },
         ]}
       />
       <Animated.View style={{ transform: [{ scale }] }}>
@@ -131,26 +135,13 @@ const NAV_ITEMS: NavItem[] = [
     fallbackPath: "/(tabs)/categories",
   },
   {
-    name: "trending",
-    label: "Trending",
-    icon: "flame-outline",
-    activeIcon: "flame",
-    fallbackPath: "/(tabs)/trending",
-  },
-  {
     name: "wishlist",
     label: "Wishlist",
     icon: "heart-outline",
     activeIcon: "heart",
     fallbackPath: "/(tabs)/wishlist",
   },
-  {
-    name: "offers",
-    label: "Offers",
-    icon: "pricetag-outline",
-    activeIcon: "pricetag",
-    fallbackPath: "/profile/coupons",
-  },
+  // Offers is rendered as a separate circular action beside the navbar.
 ];
 
 function WishlistFlyOverlay() {
@@ -267,6 +258,10 @@ function WishlistFlyOverlay() {
 
 function FloatingTabBar({ state, navigation }: any) {
   const insets = useSafeAreaInsets();
+  const [themeColor, setThemeColor] = useState(getHomeThemeColor());
+  useEffect(() => subscribeHomeTheme(setThemeColor), []);
+  const activeBg = mixWithWhite(themeColor, 0.91);
+  const activeBorder = mixWithWhite(themeColor, 0.68);
   const translateY = useRef(new Animated.Value(0)).current;
   const wishlistTabRef = useRef<View>(null);
   const currentRoute = state.routes[state.index];
@@ -343,10 +338,11 @@ function FloatingTabBar({ state, navigation }: any) {
           },
         ]}
       >
-        <View style={styles.navPill}>
+        <View style={styles.navRow}>
+          <View style={styles.navPill}>
           {NAV_ITEMS.map((item) => {
             const focused = currentRoute?.name === item.name;
-            const color = focused ? NAV.primary : NAV.inactive;
+            const color = focused ? themeColor : NAV.inactive;
 
             return (
               <Pressable
@@ -359,7 +355,7 @@ function FloatingTabBar({ state, navigation }: any) {
                 onPress={() => handleTabPress(item)}
                 style={({ pressed }) => [
                   styles.tabButton,
-                  focused && styles.activeTabButton,
+                  focused && [styles.activeTabButton, { backgroundColor: activeBg, borderColor: activeBorder }],
                   pressed && styles.tabPressed,
                 ]}
               >
@@ -367,6 +363,7 @@ function FloatingTabBar({ state, navigation }: any) {
                   focused={focused}
                   color={color}
                   iconName={focused ? item.activeIcon : item.icon}
+                  accent={themeColor}
                 />
                 <Text
                   numberOfLines={1}
@@ -385,6 +382,16 @@ function FloatingTabBar({ state, navigation }: any) {
               </Pressable>
             );
           })}
+          </View>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="Offers and coupons"
+            onPress={() => router.push("/profile/coupons" as any)}
+            style={({ pressed }) => [styles.offerCircle, { backgroundColor: themeColor, borderColor: activeBorder }, pressed && styles.tabPressed]}
+          >
+          <Ionicons name="gift-outline" size={24} color="#FFFFFF" />
+            <View style={styles.offerDot} />
+          </Pressable>
         </View>
       </Animated.View>
       <WishlistFlyOverlay />
@@ -399,7 +406,8 @@ export default function TabsLayout() {
     <Tabs
       screenOptions={{
         headerShown: false,
-        tabBarActiveTintColor: NAV.primary,
+        tabBarActiveTintColor: "#312E81", // Custom tab bar reads shared theme directly
+
         tabBarInactiveTintColor: NAV.inactive,
         tabBarHideOnKeyboard: true,
       }}
@@ -437,7 +445,13 @@ const styles = StyleSheet.create({
     zIndex: 9999,
     elevation: 16,
   },
+  navRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 8,
+  },
   navPill: {
+    flex: 1,
     minHeight: 62,
     width: "100%",
     flexDirection: "row",
@@ -449,11 +463,37 @@ const styles = StyleSheet.create({
     backgroundColor: NAV.pill,
     borderWidth: 1,
     borderColor: NAV.border,
-    shadowColor: NAV.shadow,
+    shadowColor: "#312E81",
     shadowOffset: { width: 0, height: 5 },
     shadowOpacity: 0.13,
     shadowRadius: 14,
     elevation: 11,
+  },
+  offerCircle: {
+    width: 56,
+    height: 56,
+    borderRadius: 28,
+    backgroundColor: "#312E81",
+    borderWidth: 2,
+    borderColor: "#C7D2FE",
+    alignItems: "center",
+    justifyContent: "center",
+    shadowColor: "#312E81",
+    shadowOffset: { width: 0, height: 4 },
+    shadowOpacity: 0.22,
+    shadowRadius: 8,
+    elevation: 10,
+  },
+  offerDot: {
+    position: "absolute",
+    width: 8,
+    height: 8,
+    borderRadius: 4,
+    top: 8,
+    right: 9,
+    backgroundColor: "#FBBF24",
+    borderWidth: 1,
+    borderColor: "#FFFFFF",
   },
   tabButton: {
     flex: 1,
@@ -466,9 +506,9 @@ const styles = StyleSheet.create({
     paddingHorizontal: 1,
   },
   activeTabButton: {
-    backgroundColor: NAV.activeBg,
+    backgroundColor: "#EEF2FF",
     borderWidth: 1,
-    borderColor: NAV.activeBorder,
+    borderColor: "#C7D2FE",
   },
   tabPressed: {
     opacity: 0.76,

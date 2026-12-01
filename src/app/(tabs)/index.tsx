@@ -1,7 +1,7 @@
 import { Ionicons } from "@expo/vector-icons";
-import { Image as ExpoImage } from "expo-image";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import * as FileSystem from "expo-file-system/legacy";
+import { Image as ExpoImage } from "expo-image";
 import { LinearGradient } from "expo-linear-gradient"; // npx expo install expo-linear-gradient
 import * as Location from "expo-location";
 import * as Notifications from "expo-notifications";
@@ -10,20 +10,19 @@ import React, { useCallback, useEffect, useRef, useState } from "react";
 import {
   AccessibilityInfo,
   ActivityIndicator,
-  Alert,
   Animated,
   BackHandler,
   Easing,
   FlatList,
   Keyboard,
   KeyboardAvoidingView,
-  LayoutAnimation,
   Linking,
   Modal,
   Platform,
   Pressable,
   RefreshControl,
   ScrollView,
+  StatusBar,
   StyleSheet,
   Text,
   TextInput,
@@ -32,11 +31,6 @@ import {
   View,
   useWindowDimensions,
 } from "react-native";
-import {
-  SafeAreaView,
-  useSafeAreaInsets,
-} from "react-native-safe-area-context";
-import Share from "react-native-share";
 import {
   Gesture,
   GestureDetector,
@@ -48,8 +42,13 @@ import Reanimated, {
   useAnimatedStyle,
   useSharedValue,
   withSpring,
-  withTiming,
 } from "react-native-reanimated";
+import {
+  SafeAreaView,
+  useSafeAreaInsets,
+} from "react-native-safe-area-context";
+import Share from "react-native-share";
+import { VideoView, useVideoPlayer } from "expo-video";
 
 // Animate the compact-header layout changes on Android as well as iOS.
 if (
@@ -97,6 +96,26 @@ const CachedImage = React.memo(function CachedImage({
   );
 });
 
+const ProductVideoSlide = React.memo(function ProductVideoSlide({
+  uri, active, width, height,
+}: { uri: string; active: boolean; width: number; height: number }) {
+  const player = useVideoPlayer(uri, (instance) => {
+    instance.loop = true;
+    instance.muted = true;
+  });
+  useEffect(() => {
+    if (active) player.play();
+    else player.pause();
+  }, [active, player]);
+  return (
+    <View style={{ width, height, backgroundColor: "#111", justifyContent: "center" }}>
+      <VideoView player={player} style={{ width, height }} contentFit="contain"
+        nativeControls={false} allowsFullscreen={false} allowsPictureInPicture={false} />
+    </View>
+  );
+});
+
+
 import { getMyAddresses, type Address } from "../../api/address";
 import api from "../../api/api";
 import {
@@ -129,6 +148,7 @@ import {
   removeFromWishlist,
 } from "../../api/wishlist";
 import { useAuth } from "../../hooks/useAuth";
+import { setHomeThemeColor } from "../utils/homeTheme";
 
 /* =========================================================
    DESIGN TOKENS
@@ -157,7 +177,7 @@ const GUTTER = 16;
 const GRID_GAP = 12;
 const SHELF_CARD_W = 164;
 // Category banners are reused instantly when shoppers revisit a category.
-const categoryBannerMemoryCache = new Map<string, HomeBanner>();
+const categoryBannerMemoryCache = new Map<string, HomeBanner[]>;
 const categoryBannerStorageKey = (categoryId: string) =>
   `odikart:category-banner:${categoryId}:v1`;
 
@@ -230,7 +250,10 @@ type Product = {
   netWeight?: string;
   unit?: string;
   variants?: Variant[];
-  media?: { thumbnail?: string; images?: string[] };
+  media?: { thumbnail?: string; images?: string[]; videos?: any[]; video?: any; videoUrl?: any };
+  video?: any;
+  videoUrl?: any;
+  videos?: any[];
   rating?: number;
   numReviews?: number;
   featured?: boolean;
@@ -259,6 +282,7 @@ const getCategoryImageUrl = (value: Category["image"]): string | undefined => {
   return /^https?:\/\//i.test(url) ? url : undefined;
 };
 
+
 function CategoryHomeTile({
   category,
   index,
@@ -274,10 +298,13 @@ function CategoryHomeTile({
 }) {
   const imageUrl = getCategoryImageUrl(category.image);
   const [imageFailed, setImageFailed] = useState(false);
+
   const tileScale = useSharedValue(1);
+
   const tileAnimatedStyle = useAnimatedStyle(() => ({
     transform: [{ scale: tileScale.value }],
   }));
+
   const tapGesture = Gesture.Tap()
     .maxDuration(350)
     .onBegin(() => {
@@ -315,7 +342,9 @@ function CategoryHomeTile({
         <View
           style={[
             compact ? s.catTileCompact : s.catTile,
-            { backgroundColor: TILE_TINTS[index % TILE_TINTS.length] },
+            {
+              backgroundColor: TILE_TINTS[index % TILE_TINTS.length],
+            },
           ]}
         >
           {imageUrl && !imageFailed ? (
@@ -323,7 +352,7 @@ function CategoryHomeTile({
               key={imageUrl}
               source={{ uri: imageUrl }}
               style={compact ? s.catImageCompact : s.catImage}
-              resizeMode="cover"
+              resizeMode="contain"
               onError={() => setImageFailed(true)}
               accessibilityLabel={`${category.name} category`}
             />
@@ -336,6 +365,7 @@ function CategoryHomeTile({
             />
           )}
         </View>
+
         <Text
           style={
             compact
@@ -356,6 +386,7 @@ function CategoryHomeTile({
     </GestureDetector>
   );
 }
+
 
 type SubCategory = {
   _id: string;
@@ -403,6 +434,20 @@ const productImages = (p: Product) =>
       ),
     ),
   );
+
+// Read video URLs from common product/media shapes, keeping image-only products compatible.
+const productVideos = (p: Product): string[] => {
+  const raw: any = p;
+  const asArray = (value: any) => value == null ? [] : Array.isArray(value) ? value : [value];
+  const candidates = [raw.videoUrl, raw.video, raw.media?.video, raw.media?.videoUrl,
+    ...asArray(raw.videos), ...asArray(raw.media?.videos)];
+  const urls = candidates.map((v: any) => typeof v === "string" ? v : v?.url || v?.secure_url || v?.uri);
+  return Array.from(new Set(urls.filter((u: any): u is string => typeof u === "string" && /^https?:\/\//i.test(u.trim()))));
+};
+const productGalleryMedia = (p: Product) => [
+  ...productImages(p).map((uri) => ({ type: "image" as const, uri })),
+  ...productVideos(p).map((uri) => ({ type: "video" as const, uri })),
+];
 
 const productPrice = (p: Product) => {
   const prices = activeVariants(p)
@@ -960,20 +1005,29 @@ function HomeSkeleton({
 ========================================================= */
 
 function ProductSkeleton({ width }: { width: number }) {
+  const imageSize = Math.max(100, width - 16);
+  const imageHeight = Math.min(136, Math.max(108, Math.round(imageSize * 0.8)));
   return (
     <View
       style={[s.card, { width }]}
       accessible={false}
       importantForAccessibility="no-hide-descendants"
     >
-      {/* Product media area */}
-      <View style={s.skeletonProductMedia}>
-        <Skeleton height={108} radius={12} />
-        <View style={s.skeletonWishlist}>
-          <Skeleton width={27} height={27} radius={14} />
-        </View>
-        <View style={s.skeletonDiscount}>
-          <Skeleton width={38} height={10} radius={5} />
+      {/* Product media area: image-only skeleton */}
+      <View
+        style={[
+          s.skeletonProductMedia,
+          { height: imageHeight, backgroundColor: "#F1F4FA" },
+        ]}
+      >
+        {/* Single image skeleton placeholder */}
+        <View style={s.skeletonImageSurface}>
+          <Skeleton
+            width="72%"
+            height="72%"
+            radius={16}
+            style={{ alignSelf: "center" }}
+          />
         </View>
       </View>
 
@@ -994,6 +1048,7 @@ function ProductSkeleton({ width }: { width: number }) {
 
 type CardProps = {
   product: Product;
+  categoryAccent: string;
   width: number;
   quantity: number;
   wished: boolean;
@@ -1006,14 +1061,26 @@ type CardProps = {
   onWish: () => void;
   shine: Animated.Value | null;
   index: number;
+  showBrand?: boolean;
 };
 
 const ProductCard = React.memo(function ProductCard(p: CardProps) {
-  const { product } = p;
+  const { product, categoryAccent } = p;
+  const cardAccentSoft = (() => {
+    const hex = categoryAccent.replace("#", "");
+    const r = parseInt(hex.slice(0, 2), 16);
+    const g = parseInt(hex.slice(2, 4), 16);
+    const b = parseInt(hex.slice(4, 6), 16);
+    const blend = (channel: number) =>
+      Math.round(channel + (255 - channel) * 0.94);
+    return `rgb(${blend(r)}, ${blend(g)}, ${blend(b)})`;
+  })();
   const images = productImages(product);
+  const galleryMedia = productGalleryMedia(product);
   const image = images[0] || productImage(product);
+  // Square product media: keep the image area 1:1 like modern quick-commerce cards.
   const imageSize = Math.max(100, p.width - 16);
-  const imageHeight = Math.min(136, Math.max(108, Math.round(imageSize * 0.8)));
+  const imageHeight = imageSize;
   const price = productPrice(product);
   const original = productOriginalPrice(product);
   const discount = productDiscount(product);
@@ -1027,6 +1094,10 @@ const ProductCard = React.memo(function ProductCard(p: CardProps) {
   const [activeImageIndex, setActiveImageIndex] = useState(0);
   const cardGalleryRef = useRef<ScrollView>(null);
   const productUnit = product.weight || product.netWeight || product.unit || "";
+  const productBrand =
+    typeof product.brand === "object"
+      ? product.brand?.name || product.brand?.title || ""
+      : product.brand || "";
 
   // Reset the gallery whenever a recycled card receives another product.
   useEffect(() => {
@@ -1038,18 +1109,18 @@ const ProductCard = React.memo(function ProductCard(p: CardProps) {
     (offsetX: number) => {
       const nextIndex = Math.max(
         0,
-        Math.min(Math.round(offsetX / imageSize), images.length - 1),
+        Math.min(Math.round(offsetX / imageSize), galleryMedia.length - 1),
       );
       setActiveImageIndex((current) =>
         current === nextIndex ? current : nextIndex,
       );
     },
-    [imageSize, images.length],
+    [imageSize, galleryMedia.length],
   );
 
   const goToCardImage = useCallback(
     (nextIndex: number) => {
-      const safeIndex = Math.max(0, Math.min(nextIndex, images.length - 1));
+      const safeIndex = Math.max(0, Math.min(nextIndex, galleryMedia.length - 1));
       cardGalleryRef.current?.scrollTo({
         x: safeIndex * imageSize,
         y: 0,
@@ -1057,7 +1128,7 @@ const ProductCard = React.memo(function ProductCard(p: CardProps) {
       });
       setActiveImageIndex(safeIndex);
     },
-    [imageSize, images.length],
+    [imageSize, galleryMedia.length],
   );
 
   const imageKeyExtractor = useCallback(
@@ -1164,12 +1235,20 @@ const ProductCard = React.memo(function ProductCard(p: CardProps) {
         style={[s.card, { width: "100%" }]}
       >
         <View
-          style={[s.cardImageWrap, { width: imageSize, height: imageHeight }]}
+          style={[
+            s.cardImageWrap,
+            {
+              width: imageSize,
+              height: imageHeight,
+              backgroundColor: cardAccentSoft,
+              borderColor: `${categoryAccent}22`,
+            },
+          ]}
         >
-          {images.length > 0 ? (
+          {galleryMedia.length > 0 ? (
             <ScrollView
               ref={cardGalleryRef}
-              key={`${product._id}-gallery-${images.length}`}
+              key={`${product._id}-gallery-${galleryMedia.length}`}
               horizontal
               pagingEnabled
               snapToInterval={imageSize}
@@ -1177,14 +1256,12 @@ const ProductCard = React.memo(function ProductCard(p: CardProps) {
               decelerationRate="fast"
               directionalLockEnabled
               nestedScrollEnabled
-              scrollEnabled={images.length > 1}
+              scrollEnabled={galleryMedia.length > 1}
               bounces={false}
               overScrollMode="never"
               showsHorizontalScrollIndicator={false}
-              scrollEventThrottle={16}
-              onScroll={(event) =>
-                updateActiveImage(event.nativeEvent.contentOffset.x)
-              }
+              // Avoid state updates on every scroll frame; update the indicator only
+              // after the swipe settles for smoother image paging.
               onMomentumScrollEnd={(event) =>
                 updateActiveImage(event.nativeEvent.contentOffset.x)
               }
@@ -1193,26 +1270,23 @@ const ProductCard = React.memo(function ProductCard(p: CardProps) {
               }
               style={s.cardImageCarousel}
             >
-              {images.map((uri, index) => (
+              {galleryMedia.map((media, index) => (
                 <View
-                  key={`${product._id}-card-image-${index}`}
-                  style={{
-                    width: imageSize,
-                    height: imageHeight,
-                    alignItems: "center",
-                    justifyContent: "center",
-                  }}
+                  key={`${product._id}-card-media-${index}`}
+                  style={{ width: imageSize, height: imageHeight, alignItems: "center", justifyContent: "center" }}
                 >
-                  <CachedImage
-                    source={{ uri }}
-                    style={[
-                      s.cardImage,
-                      { width: imageSize, height: imageHeight },
-                      out && { opacity: 0.45 },
-                    ]}
-                    resizeMode="contain"
-                    accessibilityLabel={`${product.title}, image ${index + 1}`}
-                  />
+                  {media.type === "video" ? (
+                    <ProductVideoSlide uri={media.uri} active={activeImageIndex === index} width={imageSize} height={imageHeight} />
+                  ) : (
+                    <CachedImage
+                      source={{ uri: media.uri }}
+                      style={[s.cardImage, { width: imageSize, height: imageHeight }, out && { opacity: 0.45 }]}
+                      resizeMode="contain"
+                      priority={index === 0 ? "high" : "normal"}
+                      transition={80}
+                      accessibilityLabel={`${product.title}, image ${index + 1}`}
+                    />
+                  )}
                 </View>
               ))}
             </ScrollView>
@@ -1232,20 +1306,22 @@ const ProductCard = React.memo(function ProductCard(p: CardProps) {
             </View>
           )}
 
-          {images.length > 1 ? (
+          {galleryMedia.length > 1 ? (
             <View
               pointerEvents="none"
               style={s.imageCountBadge}
-              accessibilityLabel={`Image ${activeImageIndex + 1} of ${images.length}`}
+              accessibilityLabel={`Media ${activeImageIndex + 1} of ${galleryMedia.length}`}
             >
               <Text style={s.imageCountText}>
-                {activeImageIndex + 1} / {images.length}
+                {activeImageIndex + 1} / {galleryMedia.length}
               </Text>
             </View>
           ) : null}
 
           {discount > 0 ? (
-            <View style={s.discountBadge}>
+            <View
+              style={[s.discountBadge, { backgroundColor: categoryAccent }]}
+            >
               <Text style={s.discountBadgeText}>
                 {Math.round(discount)}% OFF
               </Text>
@@ -1266,6 +1342,7 @@ const ProductCard = React.memo(function ProductCard(p: CardProps) {
             }
             style={({ pressed }) => [
               s.wishBtn,
+              { borderColor: `${categoryAccent}30` },
               pressed && { transform: [{ scale: 0.92 }] },
             ]}
           >
@@ -1284,6 +1361,19 @@ const ProductCard = React.memo(function ProductCard(p: CardProps) {
         </View>
 
         <View style={s.cardBody}>
+          {p.showBrand && productBrand ? (
+            <Text
+              style={{
+                color: C.inkSoft,
+                fontSize: 10.5,
+                fontWeight: "700",
+                marginBottom: 3,
+              }}
+              numberOfLines={1}
+            >
+              {productBrand}
+            </Text>
+          ) : null}
           <Text style={s.cardTitle} numberOfLines={1}>
             {product.title}
           </Text>
@@ -1314,7 +1404,7 @@ const ProductCard = React.memo(function ProductCard(p: CardProps) {
                 ) : null}
               </View>
             ) : (
-              <Text style={s.newTag}>New</Text>
+              <Text style={[s.newTag, { color: categoryAccent }]}>New</Text>
             )}
 
             {out ? (
@@ -1323,7 +1413,7 @@ const ProductCard = React.memo(function ProductCard(p: CardProps) {
               </View>
             ) : p.quantity > 0 ? (
               <LinearGradient
-                colors={["#2563EB", "#312E81", "#7C3AED"]}
+                colors={[categoryAccent, categoryAccent, categoryAccent]}
                 start={{ x: 0, y: 0.5 }}
                 end={{ x: 1, y: 0.5 }}
                 style={s.stepper}
@@ -1363,13 +1453,12 @@ const ProductCard = React.memo(function ProductCard(p: CardProps) {
               >
                 <Animated.View style={{ transform: [{ scale: addPop }] }}>
                   <LinearGradient
-                    colors={["#2563EB", "#312E81", "#7C3AED"]}
+                    colors={[categoryAccent, categoryAccent, categoryAccent]}
                     locations={[0, 0.52, 1]}
                     start={{ x: 0, y: 0.5 }}
                     end={{ x: 1, y: 0.5 }}
                     style={s.addBtn}
                   >
-                    <Ionicons name="add" size={19} color="#fff" />
                     <Text style={s.addBtnText}>ADD</Text>
                   </LinearGradient>
                 </Animated.View>
@@ -1428,7 +1517,6 @@ const HOME_CATEGORIES_STORAGE_KEY = "odikart:home-categories:v1";
 const HOME_SHELVES_STORAGE_KEY = "odikart:home-shelves:v2";
 const HOME_BANNERS_STORAGE_KEY = "odikart:home-banners:v1";
 let homeBannersMemoryCache: HomeBanner[] = [];
-
 
 type PersistedCache<T> = { savedAt: number; data: T };
 
@@ -1541,26 +1629,185 @@ export default function HomeScreen() {
     "category" | "subcategory" | "brand" | "price" | "sort"
   >("category");
   const [selectedCategory, setSelectedCategory] = useState("All");
+
+  // Each category gets its own header/status-bar color automatically.
+  // Colors are assigned by category order, so new backend categories are covered too.
+  const categoryHeaderPalette = [
+    "#2563EB", // blue
+    "#16A34A", // green
+    "#DB2777", // pink
+    "#EA580C", // orange
+    "#9333EA", // purple
+    "#0891B2", // cyan
+    "#0D9488", // teal
+    "#D97706", // amber
+    "#DC2626", // red
+    "#4F46E5", // indigo
+    "#65A30D", // lime
+    "#C026D3", // fuchsia
+    "#0284C7", // sky
+    "#B45309", // dark amber
+    "#475569", // slate
+    "#059669", // emerald
+    "#7C3AED", // violet
+    "#BE123C", // rose
+  ];
+  const activeCategoryIndex = categories.findIndex(
+    (category) => String(category._id) === selectedCategory,
+  );
+  // All always uses Odikart brand indigo. Each backend category receives a
+  // different color by index; the palette only repeats after 18 categories.
+  const animatedHeaderBackground =
+    selectedCategory === "All" || activeCategoryIndex < 0
+      ? "#312E81"
+      : categoryHeaderPalette[
+          activeCategoryIndex % categoryHeaderPalette.length
+        ];
+  // Full category-page theme: accent plus a soft tint derived from the same color.
+  const categoryAccent = animatedHeaderBackground;
+  // Publish the active Home header color so the floating navbar can mirror it.
+  useEffect(() => {
+    setHomeThemeColor(categoryAccent);
+  }, [categoryAccent]);
+  const hexToRgb = (hex: string) => {
+    const value = hex.replace("#", "");
+    return {
+      r: parseInt(value.slice(0, 2), 16),
+      g: parseInt(value.slice(2, 4), 16),
+      b: parseInt(value.slice(4, 6), 16),
+    };
+  };
+  const categoryTint = (() => {
+    const { r, g, b } = hexToRgb(categoryAccent);
+    const blend = (channel: number) =>
+      Math.round(channel + (255 - channel) * 0.92);
+    return `rgb(${blend(r)}, ${blend(g)}, ${blend(b)})`;
+  })();
+  const categorySoft = (() => {
+    const { r, g, b } = hexToRgb(categoryAccent);
+    const blend = (channel: number) =>
+      Math.round(channel + (255 - channel) * 0.82);
+    return `rgb(${blend(r)}, ${blend(g)}, ${blend(b)})`;
+  })();
   const [allProductsOffset, setAllProductsOffset] = useState(0);
   const [selectedSubCategory, setSelectedSubCategory] = useState("All");
+  const [subcategoryShopOpen, setSubcategoryShopOpen] = useState(false);
+  const [shopSubCategoryId, setShopSubCategoryId] = useState("");
+  const [shopSearch, setShopSearch] = useState("");
+  const [shopBrand, setShopBrand] = useState("All");
+  const [shopPaneWidth, setShopPaneWidth] = useState(0);
   const [subCategories, setSubCategories] = useState<SubCategory[]>([]);
   const [subCategoriesLoading, setSubCategoriesLoading] = useState(false);
+  // Keep fetched subcategories per category so the skeleton appears only on the
+  // first load for that category. Reopening/refreshing shows cached tiles.
+  const subCategoriesCacheRef = useRef<Map<string, SubCategory[]>>(new Map());
   const [selectedBrand, setSelectedBrand] = useState("All");
   const [priceRange, setPriceRange] = useState<[number, number]>([0, 5000]);
   const [minPriceInput, setMinPriceInput] = useState("0");
   const [maxPriceInput, setMaxPriceInput] = useState("5000");
   const [visibleCount, setVisibleCount] = useState(PAGE_SIZE);
+  const [loadingMoreProducts, setLoadingMoreProducts] = useState(false);
+  const loadingMoreProductsRef = useRef(false);
+  const [brandLogoLookup, setBrandLogoLookup] = useState<
+    Record<string, string>
+  >({});
 
-  // Load subcategories from the backend instead of deriving them from the
-  // currently loaded/paginated products.
+  // Fetch brand logos from the Brand collection, instead of relying on a
+  // hard-coded list. The mobile API base URL already contains the /api prefix.
+  useEffect(() => {
+    let isMounted = true;
+    const normalizeBrandKey = (value: unknown) =>
+      String(value || "")
+        .toLowerCase()
+        .replace(/[’']/g, "")
+        .replace(/[^a-z0-9]+/g, " ")
+        .trim();
+    const extractLogo = (brand: any): string => {
+      const candidate =
+        brand?.logo?.secure_url ||
+        brand?.logo?.url ||
+        brand?.logo ||
+        brand?.logoImage?.secure_url ||
+        brand?.logoImage?.url ||
+        brand?.logoImage ||
+        brand?.brandImage?.secure_url ||
+        brand?.brandImage?.url ||
+        brand?.brandImage ||
+        brand?.logoUrl ||
+        brand?.image?.secure_url ||
+        brand?.image?.url ||
+        brand?.image;
+      return typeof candidate === "string" && /^https?:\/\//i.test(candidate)
+        ? candidate.trim()
+        : "";
+    };
+    const loadBrandLogos = async () => {
+      try {
+        const response = await api.get("/brand/");
+        const payload = response?.data;
+        // Brand API responses may be returned as an array, {brands: []},
+        // {data: []}, or nested success/data envelopes. Unwrap safely.
+        const findBrandArray = (value: any, depth = 0): any[] | null => {
+          if (Array.isArray(value)) return value;
+          if (!value || typeof value !== "object" || depth > 4) return null;
+          const preferredKeys = ["brands", "data", "results", "items"];
+          for (const key of preferredKeys) {
+            if (value[key] !== undefined) {
+              const found = findBrandArray(value[key], depth + 1);
+              if (found) return found;
+            }
+          }
+          return null;
+        };
+        const list = findBrandArray(payload);
+        if (!list) {
+          console.warn("Brand API returned an unrecognized response shape.");
+          return;
+        }
+        const lookup: Record<string, string> = {};
+        list.forEach((brand: any) => {
+          if (brand?.isActive === false || brand?.active === false) return;
+          const brandName = brand?.name || brand?.brandName || brand?.title;
+          const key = normalizeBrandKey(brandName);
+          const logo = extractLogo(brand);
+          if (key && logo) {
+            lookup[key] = logo;
+            // Add common spelling variants to make product brand matching robust.
+            const compactKey = key.replace(/\s+/g, "");
+            if (compactKey) lookup[compactKey] = logo;
+          }
+        });
+        if (isMounted) setBrandLogoLookup(lookup);
+      } catch (error) {
+        console.warn(
+          "Unable to load brand logos from API; using available fallback logos.",
+          error,
+        );
+      }
+    };
+    void loadBrandLogos();
+    return () => {
+      isMounted = false;
+    };
+  }, []);
+
+  // Load subcategories from the backend. Show skeleton only when this category
+  // has never been loaded; cached tiles remain visible during background refresh.
   useEffect(() => {
     if (!filterOpen && selectedCategory === "All") return;
 
     let isActive = true;
+    const cacheKey = String(selectedCategory || "All");
+    const cachedSubCategories = subCategoriesCacheRef.current.get(cacheKey);
+
+    if (cachedSubCategories) {
+      setSubCategories(cachedSubCategories);
+      setSubCategoriesLoading(false);
+    } else {
+      setSubCategoriesLoading(true);
+    }
 
     const loadSubCategories = async () => {
-      setSubCategoriesLoading(true);
-
       try {
         const categoryIds =
           selectedCategory === "All"
@@ -1568,7 +1815,10 @@ export default function HomeScreen() {
             : [selectedCategory];
 
         if (categoryIds.length === 0) {
-          if (isActive) setSubCategories([]);
+          if (isActive) {
+            setSubCategories([]);
+            setSubCategoriesLoading(false);
+          }
           return;
         }
 
@@ -1579,7 +1829,6 @@ export default function HomeScreen() {
                 `/category/${encodeURIComponent(categoryId)}/subcategories`,
               );
               const result = response?.data;
-
               const list =
                 result?.subCategories ??
                 result?.subcategories ??
@@ -1587,7 +1836,6 @@ export default function HomeScreen() {
                 result?.data?.subcategories ??
                 result?.data ??
                 (Array.isArray(result) ? result : []);
-
               return Array.isArray(list) ? list : [];
             } catch (requestError: any) {
               console.log("========== SUBCATEGORY API ERROR ==========");
@@ -1598,14 +1846,12 @@ export default function HomeScreen() {
               console.log("Response:", requestError?.response?.data);
               console.log("Status:", requestError?.response?.status);
               console.log("============================================");
-
               return [];
             }
           }),
         );
 
         const unique = new Map<string, SubCategory>();
-
         responses.flat().forEach((item: any) => {
           if (item?._id && item?.name && item?.isActive !== false) {
             unique.set(String(item._id), {
@@ -1623,26 +1869,25 @@ export default function HomeScreen() {
           }
         });
 
-        if (isActive) {
-          setSubCategories(
-            Array.from(unique.values()).sort((a, b) =>
-              a.name.localeCompare(b.name),
-            ),
-          );
-        }
+        const loadedSubCategories = Array.from(unique.values()).sort((a, b) =>
+          a.name.localeCompare(b.name),
+        );
+        subCategoriesCacheRef.current.set(cacheKey, loadedSubCategories);
+
+        if (isActive) setSubCategories(loadedSubCategories);
       } catch (requestError: any) {
         console.error(
           "LOAD SUBCATEGORIES ERROR:",
           requestError?.response?.data || requestError?.message,
         );
-        if (isActive) setSubCategories([]);
+        // Don't clear cached content when a background refresh fails.
+        if (isActive && !cachedSubCategories) setSubCategories([]);
       } finally {
         if (isActive) setSubCategoriesLoading(false);
       }
     };
 
     void loadSubCategories();
-
     return () => {
       isActive = false;
     };
@@ -1673,6 +1918,18 @@ export default function HomeScreen() {
   const currentScrollY = useRef(0);
   const topVisible = useRef(false);
   const [showTop, setShowTop] = useState(false);
+  // A dedicated animated value gives the Back-to-top pill a smooth,
+  // dynamic pop-in/pop-out instead of abruptly appearing during scroll.
+  const topButtonAnim = useRef(new Animated.Value(0)).current;
+  useEffect(() => {
+    Animated.spring(topButtonAnim, {
+      toValue: showTop ? 1 : 0,
+      damping: 16,
+      stiffness: 210,
+      mass: 0.8,
+      useNativeDriver: true,
+    }).start();
+  }, [showTop, topButtonAnim]);
 
   const [toast, setToast] = useState<ToastState>({
     visible: false,
@@ -1896,7 +2153,7 @@ export default function HomeScreen() {
 
   // The cart bar springs in the first time an item is added.
   useEffect(() => {
-    if (cartCount > 3)
+    if (cartCount > 0)
       Animated.spring(cartIn, {
         toValue: 1,
         speed: 12,
@@ -1904,7 +2161,7 @@ export default function HomeScreen() {
         useNativeDriver: true,
       }).start();
     else cartIn.setValue(0);
-  }, [cartCount > 3]);
+  }, [cartCount > 0]);
 
   const shine = useRef(new Animated.Value(0)).current;
   const [reduceMotion, setReduceMotion] = useState(false);
@@ -1945,7 +2202,9 @@ export default function HomeScreen() {
   const bannerTimer = useRef<ReturnType<typeof setInterval> | null>(null);
   const impressedBannerIds = useRef<Set<string>>(new Set());
   const [bannerIndex, setBannerIndex] = useState(0);
-  const [homeBanners, setHomeBanners] = useState<HomeBanner[]>(() => homeBannersMemoryCache);
+  const [homeBanners, setHomeBanners] = useState<HomeBanner[]>(
+    () => homeBannersMemoryCache,
+  );
   // Products selected for a banner in the admin dashboard.
   const [bannerCollection, setBannerCollection] = useState<{
     title: string;
@@ -1953,37 +2212,42 @@ export default function HomeScreen() {
     products: Product[];
   } | null>(null);
   // Category banners use memory + AsyncStorage for instant repeat visits.
-  const [categoryBanner, setCategoryBanner] = useState<HomeBanner | null>(null);
-
+  const [categoryBanners, setCategoryBanners] = useState<HomeBanner[]>([]);
+  const [categoryBannerIndex, setCategoryBannerIndex] = useState(0);
+  const categoryBannerRef = useRef<ScrollView>(null);
+  const categoryBannerIndexRef = useRef(0);
   useEffect(() => {
     let isCurrent = true;
     const categoryId = selectedCategory;
 
-    const loadCategoryBanner = async () => {
+    const loadCategoryBanners = async () => {
       if (categoryId === "All") {
-        setCategoryBanner(null);
+        setCategoryBanners([]);
+        setCategoryBannerIndex(0);
+        categoryBannerIndexRef.current = 0;
         return;
       }
 
-      // Paint a cached banner immediately, but start network refresh without
-      // waiting for disk cache I/O. This improves cold category switches.
+      // Reset to the first slide when switching categories.
+      setCategoryBanners([]);
+      setCategoryBannerIndex(0);
+      categoryBannerIndexRef.current = 0;
+      categoryBannerRef.current?.scrollTo({ x: 0, y: 0, animated: false });
+
       const memoryCached = categoryBannerMemoryCache.get(categoryId);
-      if (memoryCached?.imageUrl) {
-        setCategoryBanner(memoryCached);
-        void ExpoImage.prefetch(memoryCached.imageUrl);
+      if (memoryCached?.length) {
+        setCategoryBanners(memoryCached);
+        void ExpoImage.prefetch(memoryCached.map((banner) => banner.imageUrl!).filter(Boolean));
       } else {
-        setCategoryBanner(null);
-        void readHomeCache<HomeBanner>(categoryBannerStorageKey(categoryId)).then(
-          (diskCached) => {
-            if (!isCurrent || !diskCached?.imageUrl) return;
-            categoryBannerMemoryCache.set(categoryId, diskCached);
-            setCategoryBanner((current) => current?.imageUrl ? current : diskCached);
-            void ExpoImage.prefetch(diskCached.imageUrl);
-          },
-        );
+        void readHomeCache<HomeBanner[]>(categoryBannerStorageKey(categoryId)).then((diskCached) => {
+          if (!isCurrent || !Array.isArray(diskCached) || !diskCached.length) return;
+          categoryBannerMemoryCache.set(categoryId, diskCached);
+          setCategoryBanners((current) => current.length ? current : diskCached);
+          void ExpoImage.prefetch(diskCached.map((banner) => banner.imageUrl!).filter(Boolean));
+        });
       }
 
-      // Refresh in the background; never block a cached banner on the API.
+      // Refresh in the background; cached slides remain visible while loading.
       try {
         const response = await api.get("/banners", {
           params: { placement: "category", categoryId },
@@ -1995,7 +2259,6 @@ export default function HomeScreen() {
           payload?.data?.data?.banners ??
           payload?.data ??
           payload;
-
         if (!Array.isArray(list)) return;
 
         const now = Date.now();
@@ -2003,97 +2266,60 @@ export default function HomeScreen() {
           .filter((item: any) => {
             if (!item?._id || item.isActive !== true) return false;
             if (item.placement && item.placement !== "category") return false;
-            const itemCategoryId =
-              typeof item.categoryId === "object"
-                ? item.categoryId?._id
-                : item.categoryId;
-            if (itemCategoryId && String(itemCategoryId) !== String(categoryId))
-              return false;
-            const start = item.startDate
-              ? new Date(item.startDate).getTime()
-              : null;
-            const finish = item.endDate
-              ? new Date(item.endDate).getTime()
-              : null;
-            if (start !== null && (!Number.isFinite(start) || start > now))
-              return false;
-            if (finish !== null && (!Number.isFinite(finish) || finish < now))
-              return false;
+            const itemCategoryId = typeof item.categoryId === "object" ? item.categoryId?._id : item.categoryId;
+            if (itemCategoryId && String(itemCategoryId) !== String(categoryId)) return false;
+            const start = item.startDate ? new Date(item.startDate).getTime() : null;
+            const finish = item.endDate ? new Date(item.endDate).getTime() : null;
+            if (start !== null && (!Number.isFinite(start) || start > now)) return false;
+            if (finish !== null && (!Number.isFinite(finish) || finish < now)) return false;
             return true;
           })
-          .sort(
-            (a: any, b: any) =>
-              Number(b.priority ?? 0) - Number(a.priority ?? 0),
-          );
+          .sort((a: any, b: any) => Number(b.priority ?? 0) - Number(a.priority ?? 0));
 
-        const item = eligible.find((banner: any) => {
-          const mobile =
-            typeof banner.mobileImage === "string"
-              ? banner.mobileImage
-              : banner.mobileImage?.url;
-          const desktop =
-            typeof banner.image === "string" ? banner.image : banner.image?.url;
-          return Boolean(
-            mobile || desktop || banner.imageUrl || banner.bannerImage,
-          );
-        });
+        const normalizedBanners: HomeBanner[] = eligible
+          .map((item: any) => {
+            const mobileImageUrl = typeof item.mobileImage === "string" ? item.mobileImage : item.mobileImage?.url;
+            const desktopImageUrl = typeof item.image === "string" ? item.image : item.image?.url;
+            const imageUrl = mobileImageUrl || desktopImageUrl || item.imageUrl || item.bannerImage;
+            if (typeof imageUrl !== "string" || !imageUrl.trim()) return null;
+            return {
+              id: String(item._id),
+              title: item.title || "Explore this category",
+              sub: item.subtitle || "",
+              tagline: item.tagline || "",
+              cta: item.buttonText || "Shop Now",
+              label: `${item.title || "Category banner"}. ${item.subtitle || ""}`,
+              imageUrl,
+              raw: item,
+            } as HomeBanner;
+          })
+          .filter((banner): banner is HomeBanner => Boolean(banner?.imageUrl));
 
-        if (!item) {
-          if (isCurrent) {
-            setCategoryBanner(null);
-          }
+        if (!normalizedBanners.length) {
+          if (isCurrent) setCategoryBanners([]);
           return;
         }
-
-        const mobileImageUrl =
-          typeof item.mobileImage === "string"
-            ? item.mobileImage
-            : item.mobileImage?.url;
-        const desktopImageUrl =
-          typeof item.image === "string" ? item.image : item.image?.url;
-        const imageUrl =
-          mobileImageUrl ||
-          desktopImageUrl ||
-          item.imageUrl ||
-          item.bannerImage;
-        const normalizedBanner: HomeBanner = {
-          id: String(item._id),
-          title: item.title || "Explore this category",
-          sub: item.subtitle || "",
-          tagline: item.tagline || "",
-          cta: item.buttonText || "Shop Now",
-          label: `${item.title || "Category banner"}. ${item.subtitle || ""}`,
-          imageUrl: typeof imageUrl === "string" ? imageUrl : undefined,
-          raw: item,
-        };
-
-        if (normalizedBanner.imageUrl) {
-          categoryBannerMemoryCache.set(categoryId, normalizedBanner);
-          void ExpoImage.prefetch(normalizedBanner.imageUrl);
-          void writeHomeCache(
-            categoryBannerStorageKey(categoryId),
-            normalizedBanner,
-          );
-        }
+        categoryBannerMemoryCache.set(categoryId, normalizedBanners);
+        void ExpoImage.prefetch(normalizedBanners.map((banner) => banner.imageUrl!).filter(Boolean));
+        void writeHomeCache(categoryBannerStorageKey(categoryId), normalizedBanners);
         if (isCurrent) {
-          setCategoryBanner(normalizedBanner);
+          categoryBannerIndexRef.current = 0;
+          setCategoryBannerIndex(0);
+          setCategoryBanners(normalizedBanners);
+          categoryBannerRef.current?.scrollTo({ x: 0, y: 0, animated: false });
         }
       } catch (error: any) {
-        console.log(
-          "CATEGORY BANNER API ERROR:",
-          error?.response?.data || error?.message,
-        );
-        if (isCurrent) {
-          setCategoryBanner(categoryBannerMemoryCache.get(categoryId) ?? null);
-        }
+        console.log("CATEGORY BANNERS API ERROR:", error?.response?.data || error?.message);
+        if (isCurrent) setCategoryBanners(categoryBannerMemoryCache.get(categoryId) ?? []);
       }
     };
 
-    void loadCategoryBanner();
+    void loadCategoryBanners();
     return () => {
       isCurrent = false;
     };
   }, [selectedCategory]);
+
 
   // Fetch only banners eligible for the Home main placement.
   // Show cached banners immediately; refresh the list and images in the background.
@@ -2210,7 +2436,9 @@ export default function HomeScreen() {
 
       // Prefetch the first two slides first; remaining slides can warm the cache
       // without delaying the first visible banner.
-      const imageUrls = normalized.map((banner) => banner.imageUrl!).filter(Boolean);
+      const imageUrls = normalized
+        .map((banner) => banner.imageUrl!)
+        .filter(Boolean);
       if (imageUrls.length > 0) {
         void ExpoImage.prefetch(imageUrls.slice(0, 2));
         if (imageUrls.length > 2) {
@@ -2407,6 +2635,28 @@ export default function HomeScreen() {
     }
 
     lastY.current = y;
+
+    // Automatically reveal the next product batch when the shopper gets near
+    // the bottom of the scroll view. The data is already fetched locally.
+    const { contentOffset, contentSize, layoutMeasurement } = e.nativeEvent;
+    const distanceFromBottom =
+      contentSize.height - layoutMeasurement.height - contentOffset.y;
+
+    if (
+      distanceFromBottom < 520 &&
+      visibleCount < sortedResults.length &&
+      !loadingMoreProductsRef.current
+    ) {
+      loadingMoreProductsRef.current = true;
+      setLoadingMoreProducts(true);
+      setTimeout(() => {
+        setVisibleCount((current) =>
+          Math.min(current + PAGE_SIZE, sortedResults.length),
+        );
+        setLoadingMoreProducts(false);
+        loadingMoreProductsRef.current = false;
+      }, 350);
+    }
   };
 
   /* =======================================================
@@ -3478,9 +3728,14 @@ export default function HomeScreen() {
     const text: string = e?.results?.[0]?.transcript ?? "";
     setTranscript(text);
     if (e?.isFinal && text.trim()) {
-      setSearch(text.trim());
-      rememberSearch(text);
+      const voiceQuery = text.trim();
+      rememberSearch(voiceQuery);
       setVoiceOpen(false);
+      // Voice search results belong on SearchPage, not the Home screen.
+      router.push({
+        pathname: "/(tabs)/SearchPage",
+        params: { q: voiceQuery },
+      });
     }
   });
   useSpeechEvent("error", (e: any) => {
@@ -3568,13 +3823,20 @@ export default function HomeScreen() {
     setTimeout(() => beginListening(code), 250);
   };
 
-  const renderCard = (item: Product, width: number, index = 0) => (
+  const renderCard = (
+    item: Product,
+    width: number,
+    index = 0,
+    showBrand = false,
+  ) => (
     <ProductCard
       key={String(item._id)}
       product={item}
+      categoryAccent={categoryAccent}
       width={width}
       shine={shineOn}
       index={index}
+      showBrand={showBrand}
       quantity={quantityOf(item)}
       wished={wishlistIds.includes(String(item._id))}
       wishBusy={wishBusyId === String(item._id)}
@@ -3637,6 +3899,23 @@ export default function HomeScreen() {
     );
   };
 
+  // Reset automatic loading when product/filter inputs change.
+  // Keep this hook above all early returns to preserve React hook order.
+  useEffect(() => {
+    loadingMoreProductsRef.current = false;
+    setLoadingMoreProducts(false);
+    setVisibleCount(PAGE_SIZE);
+  }, [
+    search,
+    selectedCategory,
+    selectedSubCategory,
+    selectedBrand,
+    sort,
+    priceRange[0],
+    priceRange[1],
+    products.length,
+  ]);
+
   /* =======================================================
      EARLY STATES
   ======================================================= */
@@ -3689,7 +3968,7 @@ export default function HomeScreen() {
             accessibilityLabel="Retry connecting to OdiKart"
           >
             <LinearGradient
-              colors={["#2563EB", "#312E81", "#7C3AED"]}
+              colors={[categoryAccent, categoryAccent, categoryAccent]}
               start={{ x: 0, y: 0.5 }}
               end={{ x: 1, y: 0.5 }}
               style={s.offlineRetryGradient}
@@ -3717,6 +3996,53 @@ export default function HomeScreen() {
     value && typeof value === "object"
       ? String(value.name || "")
       : String(value || "");
+  const BRAND_LOGO_MAP: Record<string, string> = {
+    "Organic India":
+      "https://res.cloudinary.com/dqyltwn9z/image/upload/v1795954856/odikart/brands/idd4winrrnskgwvyltcp.png",
+    "Akshayakalpa Organic":
+      "https://res.cloudinary.com/dqyltwn9z/image/upload/v1795882909/odikart/brands/hy26eklwxgnbgtaqp0ys.jpg",
+    "Alt Co":
+      "https://res.cloudinary.com/dqyltwn9z/image/upload/v1795883888/odikart/brands/sjonaa4aexh3yl5rxsjx.png",
+    Amul: "https://res.cloudinary.com/dqyltwn9z/image/upload/v1795881201/odikart/brands/ngt37h92qvw4d6i8mly4.png",
+    Ananda:
+      "https://res.cloudinary.com/dqyltwn9z/image/upload/v1795882833/odikart/brands/wxv3e5vmrsoudiatcwwy.jpg",
+    "Blue Tribe":
+      "https://res.cloudinary.com/dqyltwn9z/image/upload/v1795885513/odikart/brands/xxqfcrkknxqkq7fjifyi.jpg",
+    Britannia:
+      "https://res.cloudinary.com/dqyltwn9z/image/upload/v1795881984/odikart/brands/p2dhpvsiupflt0ji7tay.jpg",
+    "Country Delight":
+      "https://res.cloudinary.com/dqyltwn9z/image/upload/v1795882988/odikart/brands/rjcp4sqo83pzvxwfska5.jpg",
+    "Dodla Dairy":
+      "https://res.cloudinary.com/dqyltwn9z/image/upload/v1795882735/odikart/brands/twy8b1gsavxvi7i7xptz.png",
+    Epigamia:
+      "https://res.cloudinary.com/dqyltwn9z/image/upload/v1795884347/odikart/brands/jyww2ice22g2xts5zpmk.png",
+    Gokul:
+      "https://res.cloudinary.com/dqyltwn9z/image/upload/v1795883499/odikart/brands/xuxurzg3t5efnoudkha8.png",
+    GoodDot:
+      "https://res.cloudinary.com/dqyltwn9z/image/upload/v1795885390/odikart/brands/jtq0xu9y7plmwhomkphc.png",
+    "Milk Mantra (Milky Moo)":
+      "https://res.cloudinary.com/dqyltwn9z/image/upload/v1795883075/odikart/brands/cxibawvd8vb00mem1nff.jpg",
+    "Milky Mist":
+      "https://res.cloudinary.com/dqyltwn9z/image/upload/v1795882450/odikart/brands/fpjbjdcm9eldqsmaomj0.png",
+    "Mother Dairy":
+      "https://res.cloudinary.com/dqyltwn9z/image/upload/v1795881382/odikart/brands/wxxtiz5ij80l7okmmboz.png",
+    "Nestlé India":
+      "https://res.cloudinary.com/dqyltwn9z/image/upload/v1795881522/odikart/brands/jktao7ko45jiwaoaesjf.jpg",
+    Omfed:
+      "https://res.cloudinary.com/dqyltwn9z/image/upload/v1795883137/odikart/brands/fz6xrgyv4ipyrfyuhwsh.png",
+    "One Good":
+      "https://res.cloudinary.com/dqyltwn9z/image/upload/v1795884140/odikart/brands/qt8rfglcracspdioy6gt.jpg",
+    "Only Earth":
+      "https://res.cloudinary.com/dqyltwn9z/image/upload/v1795883968/odikart/brands/pb1lknglqlh0mqqhmkpx.jpg",
+    "Parag Milk Foods":
+      "https://res.cloudinary.com/dqyltwn9z/image/upload/v1795882590/odikart/brands/bnfrlcvsf1ma7axjvgcq.png",
+    "RAW Pressery":
+      "https://res.cloudinary.com/dqyltwn9z/image/upload/v1795885224/odikart/brands/rwinicvfvbkyxz3nt7cw.png",
+    "So Good":
+      "https://res.cloudinary.com/dqyltwn9z/image/upload/v1795883751/odikart/brands/vazjhzhajvu2o6bsavc3.jpg",
+    Sofit:
+      "https://res.cloudinary.com/dqyltwn9z/image/upload/v1795883657/odikart/brands/oqvyfjpkqxzygezwprv8.png",
+  };
   // Build brand cards from the products currently available. If the API sends
   // a brand object, use its logo/image; otherwise use a representative product image.
   const uniqueBrands = Array.from(
@@ -3729,14 +4055,27 @@ export default function HomeScreen() {
             : rawBrand || "",
         ).trim();
         if (!name) return map;
+        const normalizedBrandKey = name
+          .toLowerCase()
+          .replace(/[’']/g, "")
+          .replace(/[^a-z0-9]+/g, " ")
+          .trim();
+        const compactBrandKey = normalizedBrandKey.replace(/\s+/g, "");
         const brandImage =
           (rawBrand &&
             typeof rawBrand === "object" &&
             (rawBrand.logo?.url ||
+              rawBrand.logo?.secure_url ||
               rawBrand.logo ||
-              rawBrand.image?.url ||
-              rawBrand.image)) ||
-          productImage(product);
+              rawBrand.logoImage?.url ||
+              rawBrand.logoImage?.secure_url ||
+              rawBrand.logoImage ||
+              rawBrand.brandImage?.url ||
+              rawBrand.brandImage?.secure_url ||
+              rawBrand.brandImage)) ||
+          brandLogoLookup[normalizedBrandKey] ||
+          brandLogoLookup[compactBrandKey] ||
+          BRAND_LOGO_MAP[name];
         if (!map.has(name))
           map.set(name, {
             name,
@@ -3817,9 +4156,14 @@ export default function HomeScreen() {
 
   return (
     <GestureHandlerRootView style={{ flex: 1 }}>
-      <View style={[s.root, { backgroundColor: "#312E81" }]}>
+      <StatusBar
+        translucent
+        backgroundColor="transparent"
+        barStyle="light-content"
+      />
+      <View style={[s.root, { backgroundColor: animatedHeaderBackground }]}>
         <SafeAreaView
-          style={[s.root, { backgroundColor: "#312E81" }]}
+          style={[s.root, { backgroundColor: animatedHeaderBackground }]}
           edges={["top", "left", "right"]}
         >
           <Animated.View
@@ -3830,7 +4174,7 @@ export default function HomeScreen() {
               left: 0,
               right: 0,
               height: Math.max(insets.top, 24),
-              backgroundColor: "#312E81",
+              backgroundColor: animatedHeaderBackground,
               opacity: whiteSurfaceOpacity,
               // Keep this tint behind the scroll content. A high zIndex here
               // can cover the sticky search field when Android pins child [1].
@@ -3854,7 +4198,7 @@ export default function HomeScreen() {
                 ? { flexGrow: 1, backgroundColor: "#FFFFFF" }
                 : undefined
             }
-            stickyHeaderIndices={[1]}
+            stickyHeaderIndices={[0, 1]}
             showsVerticalScrollIndicator={false}
             keyboardShouldPersistTaps="handled"
             refreshControl={
@@ -3871,14 +4215,14 @@ export default function HomeScreen() {
             onScroll={onScroll}
             scrollEventThrottle={16}
           >
-            {/* [0] Simple white header: scrolls away naturally. */}
+            {/* [0] Fixed delivery-location row: remains pinned while the white page scrolls beneath it. */}
             <View
               style={[
                 s.headerHero,
                 {
                   paddingTop: 8,
                   paddingBottom: 15,
-                  backgroundColor: "#312E81",
+                  backgroundColor: animatedHeaderBackground,
                 },
               ]}
               onLayout={(event) => {
@@ -3906,7 +4250,7 @@ export default function HomeScreen() {
                   accessibilityLabel={`Delivery location ${locationLabel}. Change`}
                 >
                   <View style={s.locationIcon}>
-                    <Ionicons name="home" size={17} color="#FFFFFF" />
+                    <Ionicons name="home" size={17} color="#000000" />
                   </View>
                   <View style={{ flexShrink: 1 }}>
                     <Text
@@ -3941,7 +4285,7 @@ export default function HomeScreen() {
                   <Ionicons
                     name="notifications-outline"
                     size={22}
-                    color="#FFFFFF"
+                    color="#020202"
                   />
                   {notificationCount > 0 ? (
                     <View style={s.bellBadge}>
@@ -3965,75 +4309,56 @@ export default function HomeScreen() {
                   accessibilityLabel="Open profile"
                   hitSlop={8}
                 >
-                  <Ionicons name="person-outline" size={22} color="#FFFFFF" />
+                  <Ionicons
+                    name="person-circle-outline"
+                    size={22}
+                    color="#000000"
+                  />
                 </Pressable>
               </View>
             </View>
 
-            {/* [1] Sticky search container: the search icon, TextInput and
-              action buttons remain pinned together while scrolling. */}
-            <View style={[s.stickyHeaderBackdrop]}>
+            {/* [1] Sticky search container: remains pinned below the delivery-location row. */}
+            <View
+              style={[
+                s.stickyHeaderBackdrop,
+                { backgroundColor: animatedHeaderBackground },
+              ]}
+            >
               <View style={s.stickyHeader}>
                 <View style={s.searchWrap}>
-                  <View style={s.searchBox}>
-                    {searchFocused || searchActive ? (
-                      <Pressable
-                        onPress={closeSearch}
-                        hitSlop={10}
-                        style={s.searchBackBtn}
-                        accessibilityRole="button"
-                        accessibilityLabel="Close search and return to Home"
-                      >
-                        <Ionicons name="arrow-back" size={22} color={C.brand} />
-                      </Pressable>
-                    ) : (
-                      <Ionicons
-                        name="search-outline"
-                        size={23}
-                        color={C.inkSoft}
-                      />
-                    )}
-                    <TextInput
-                      value={search}
-                      onChangeText={setSearch}
-                      placeholder={SEARCH_PLACEHOLDERS[searchPlaceholderIndex]}
-                      placeholderTextColor={C.inkMuted}
-                      style={s.searchInput}
-                      returnKeyType="search"
-                      autoCorrect={false}
-                      onFocus={() => setSearchFocused(true)}
-                      onBlur={() => setSearchFocused(false)}
-                      onSubmitEditing={() => rememberSearch(search)}
-                      accessibilityLabel="Search products"
+                  <Pressable
+                    style={s.searchBox}
+                    onPress={() => router.push("/(tabs)/SearchPage")}
+                    accessibilityRole="button"
+                    accessibilityLabel="Open product search"
+                  >
+                    <Ionicons
+                      name="search-outline"
+                      size={23}
+                      color={C.inkSoft}
                     />
-                    {voiceAvailable && search.length === 0 ? (
-                      <Pressable
-                        onPress={startVoice}
-                        hitSlop={10}
-                        style={s.micBtn}
-                        accessibilityRole="button"
-                        accessibilityLabel="Search by voice"
-                      >
-                        <Ionicons name="mic" size={20} color={C.brand} />
-                      </Pressable>
-                    ) : null}
-                    {searching && searchActive ? (
-                      <Ionicons name="sync" size={16} color={C.inkMuted} />
-                    ) : null}
-                    {search.length > 0 ? (
-                      <Pressable
-                        onPress={() => setSearch("")}
-                        hitSlop={10}
-                        accessibilityLabel="Clear search"
-                      >
-                        <Ionicons
-                          name="close-circle"
-                          size={20}
-                          color={C.inkMuted}
-                        />
-                      </Pressable>
-                    ) : null}
-                  </View>
+                    <Text
+                      style={[
+                        s.searchInput,
+                        { color: C.inkMuted, paddingTop: 0 },
+                      ]}
+                      numberOfLines={1}
+                    >
+                      {SEARCH_PLACEHOLDERS[searchPlaceholderIndex]}
+                    </Text>
+                    <Pressable
+                      onPress={(event: any) => {
+                        event.stopPropagation?.();
+                        startVoice();
+                      }}
+                      hitSlop={10}
+                      accessibilityRole="button"
+                      accessibilityLabel="Start voice search"
+                    >
+                      <Ionicons name="mic-outline" size={20} color={C.brand} />
+                    </Pressable>
+                  </Pressable>
                 </View>
                 {/* Hide the whole category rail while search or suggestions are open.
               This prevents an empty white strip below the sticky search bar. */}
@@ -4091,6 +4416,9 @@ export default function HomeScreen() {
                               s.categoryRailIndicator,
                               selectedCategory === "All" &&
                                 s.categoryRailIndicatorActive,
+                              selectedCategory === "All" && {
+                                backgroundColor: categoryAccent,
+                              },
                             ]}
                           />
                         </Pressable>
@@ -4140,6 +4468,9 @@ export default function HomeScreen() {
                                 style={[
                                   s.categoryRailIndicator,
                                   selected && s.categoryRailIndicatorActive,
+                                  selected && {
+                                    backgroundColor: categoryAccent,
+                                  },
                                 ]}
                               />
                             </Pressable>
@@ -4384,7 +4715,11 @@ export default function HomeScreen() {
                         accessibilityRole="button"
                       >
                         <LinearGradient
-                          colors={["#2563EB", "#312E81", "#7C3AED"]}
+                          colors={[
+                            categoryAccent,
+                            categoryAccent,
+                            categoryAccent,
+                          ]}
                           start={{ x: 0, y: 0.5 }}
                           end={{ x: 1, y: 0.5 }}
                           style={s.retryGradient}
@@ -4554,164 +4889,266 @@ export default function HomeScreen() {
                               activeCategory?.image,
                             );
                             return (
-                              <View style={s.categoryLanding}>
-                                {categoryBanner?.imageUrl ? (
-                                  <View
-                                    style={{
-                                      marginHorizontal: GUTTER,
-                                      marginBottom: 14,
-                                    }}
-                                  >
-                                    <Pressable
-                                      onPress={() =>
-                                        handleBannerPress(categoryBanner)
-                                      }
-                                      style={({ pressed }) => [
-                                        s.banner,
-                                        { height: bannerHeight, width: "100%" },
-                                        pressed && { opacity: 0.96 },
-                                      ]}
-                                      accessibilityRole="button"
-                                      accessibilityLabel={categoryBanner.label}
+                              <View
+                                style={[
+                                  s.categoryLanding,
+                                  {
+                                    backgroundColor: categoryTint,
+                                    borderRadius: 22,
+                                    paddingTop: 8,
+                                    paddingBottom: 10,
+                                  },
+                                ]}
+                              >
+                                {categoryBanners.length > 0 ? (
+                                  <View style={{ marginHorizontal: GUTTER, marginBottom: 14 }}>
+                                    <ScrollView
+                                      ref={categoryBannerRef}
+                                      horizontal
+                                      pagingEnabled
+                                      nestedScrollEnabled
+                                      directionalLockEnabled
+                                      decelerationRate="fast"
+                                      snapToInterval={screenWidth - GUTTER * 2}
+                                      snapToAlignment="start"
+                                      scrollEnabled={categoryBanners.length > 1}
+                                      bounces={false}
+                                      overScrollMode="never"
+                                      showsHorizontalScrollIndicator={false}
+                                      scrollEventThrottle={16}
+                                      onMomentumScrollEnd={(event) => {
+                                        const slideWidth = screenWidth - GUTTER * 2;
+                                        const nextIndex = Math.max(0, Math.min(Math.round(event.nativeEvent.contentOffset.x / slideWidth), categoryBanners.length - 1));
+                                        categoryBannerIndexRef.current = nextIndex;
+                                        setCategoryBannerIndex(nextIndex);
+                                      }}
                                     >
-                                      <CachedImage
-                                        source={{
-                                          uri: categoryBanner.imageUrl,
-                                        }}
-                                        style={s.bannerImage}
-                                        resizeMode="cover"
-                                        priority="high"
-                                        transition={80}
-                                        onError={() => setCategoryBanner(null)}
-                                      />
-                                    </Pressable>
+                                      {categoryBanners.map((banner, index) => (
+                                        <Pressable
+                                          key={banner.id || `category-banner-${index}`}
+                                          onPress={() => handleBannerPress(banner)}
+                                          style={({ pressed }) => [s.banner, { height: bannerHeight, width: screenWidth - GUTTER * 2 }, pressed && { opacity: 0.96 }]}
+                                          accessibilityRole="button"
+                                          accessibilityLabel={banner.label}
+                                        >
+                                          <CachedImage
+                                            source={{ uri: banner.imageUrl! }}
+                                            style={s.bannerImage}
+                                            resizeMode="cover"
+                                            priority={index === 0 ? "high" : "normal"}
+                                            transition={80}
+                                            onError={() => {
+                                              setCategoryBanners((current) => current.filter((item) => item.id !== banner.id));
+                                            }}
+                                          />
+                                        </Pressable>
+                                      ))}
+                                    </ScrollView>
                                   </View>
                                 ) : null}
 
                                 <View style={s.categorySubHeader}>
                                   <View>
                                     <Text style={s.categorySubTitle}>
-                                      Shop by collection
+                                      Shop by category
                                     </Text>
                                     <Text style={s.categorySubCaption}>
-                                      Find exactly what you need
+                                      Explore categories and discover products
                                     </Text>
                                   </View>
-                                  {subCategoriesLoading ? (
-                                    <Text style={s.categorySubCaption}>
-                                      Loading…
-                                    </Text>
-                                  ) : null}
                                 </View>
-                                <ScrollView
-                                  horizontal
-                                  showsHorizontalScrollIndicator={false}
-                                  contentContainerStyle={s.categorySubRail}
-                                  keyboardShouldPersistTaps="handled"
-                                >
-                                  <Pressable
-                                    onPress={() => {
-                                      setSelectedSubCategory("All");
-                                      setVisibleCount(PAGE_SIZE);
-                                    }}
-                                    style={[
-                                      s.categorySubChip,
-                                      selectedSubCategory === "All" &&
-                                        s.categorySubChipActive,
-                                    ]}
-                                    accessibilityRole="button"
-                                    accessibilityState={{
-                                      selected: selectedSubCategory === "All",
-                                    }}
-                                  >
-                                    <Ionicons
-                                      name="apps-outline"
-                                      size={15}
-                                      color={
-                                        selectedSubCategory === "All"
-                                          ? "#fff"
-                                          : C.brand
-                                      }
-                                    />
-                                    <Text
-                                      style={[
-                                        s.categorySubChipText,
-                                        selectedSubCategory === "All" &&
-                                          s.categorySubChipTextActive,
-                                      ]}
-                                    >
-                                      All
-                                    </Text>
-                                  </Pressable>
-                                  {subCategories.map((subCategory) => {
-                                    const selected =
-                                      selectedSubCategory ===
-                                      String(subCategory._id);
-                                    return (
-                                      <Pressable
-                                        key={subCategory._id}
-                                        onPress={() => {
-                                          setSelectedSubCategory(
-                                            String(subCategory._id),
-                                          );
-                                          setVisibleCount(PAGE_SIZE);
-                                        }}
-                                        style={[
-                                          s.categorySubChip,
-                                          selected && s.categorySubChipActive,
-                                        ]}
-                                        accessibilityRole="button"
-                                        accessibilityState={{ selected }}
-                                      >
-                                        {subCategory.image ? (
-                                          <CachedImage
-                                            source={{ uri: subCategory.image }}
-                                            style={[
-                                              s.categorySubChipImage,
-                                              selected &&
-                                                s.categorySubChipImageActive,
-                                            ]}
-                                            resizeMode="cover"
-                                          />
-                                        ) : (
+                                <View style={s.categorySubGrid}>
+                                  {subCategoriesLoading
+                                    ? [0, 1, 2, 3, 4, 5].map((i) => (
+                                        <View
+                                          key={`subcategory-skeleton-${i}`}
+                                          style={[
+                                            s.categorySubBannerTile,
+                                            {
+                                              borderColor: `${categoryAccent}22`,
+                                              backgroundColor: categorySoft,
+                                            },
+                                          ]}
+                                        >
                                           <View
                                             style={[
-                                              s.categorySubChipIcon,
-                                              selected &&
-                                                s.categorySubChipIconActive,
+                                              s.categorySubBannerImageWrap,
+                                              {
+                                                backgroundColor: `${categoryAccent}18`,
+                                              },
                                             ]}
                                           >
-                                            <Ionicons
-                                              name="layers-outline"
-                                              size={14}
-                                              color={
-                                                selected ? "#FFFFFF" : C.brand
-                                              }
+                                            <Skeleton
+                                              width="100%"
+                                              height="100%"
+                                              radius={14}
                                             />
                                           </View>
-                                        )}
-                                        <Text
-                                          style={[
-                                            s.categorySubChipText,
-                                            selected &&
-                                              s.categorySubChipTextActive,
-                                          ]}
-                                          numberOfLines={1}
-                                        >
-                                          {subCategory.name}
-                                        </Text>
-                                        {selected ? (
-                                          <Ionicons
-                                            name="checkmark-circle"
-                                            size={15}
-                                            color="#FFFFFF"
-                                          />
-                                        ) : null}
-                                      </Pressable>
-                                    );
-                                  })}
-                                </ScrollView>
-                                <View style={s.categoryQuickInfo}>
+                                          <View
+                                            style={[
+                                              s.categorySubBannerFooter,
+                                              { backgroundColor: categorySoft },
+                                            ]}
+                                          >
+                                            <Skeleton
+                                              width="72%"
+                                              height={12}
+                                              radius={5}
+                                            />
+                                            <Skeleton
+                                              width="42%"
+                                              height={9}
+                                              radius={4}
+                                              style={{ marginTop: 6 }}
+                                            />
+                                          </View>
+                                        </View>
+                                      ))
+                                    : subCategories.map(
+                                        (subCategory, index) => {
+                                          const selected =
+                                            selectedSubCategory ===
+                                            String(subCategory._id);
+                                          return (
+                                            <Pressable
+                                              key={subCategory._id}
+                                              onPress={() => {
+                                                // Open the quick-commerce subcategory shop.
+                                                // The modal sidebar and product list are driven
+                                                // by this category's real backend subcategories.
+                                                setShopSubCategoryId(
+                                                  String(subCategory._id),
+                                                );
+                                                setShopSearch("");
+                                                setSubcategoryShopOpen(true);
+                                              }}
+                                              style={[
+                                                s.categorySubBannerTile,
+                                                selected && {
+                                                  borderColor: categoryAccent,
+                                                  borderWidth: 2,
+                                                },
+                                              ]}
+                                              accessibilityRole="button"
+                                              accessibilityState={{ selected }}
+                                            >
+                                              <View
+                                                style={[
+                                                  s.categorySubBannerImageWrap,
+                                                  {
+                                                    backgroundColor:
+                                                      categorySoft,
+                                                  },
+                                                ]}
+                                              >
+                                                {subCategory.image ? (
+                                                  <CachedImage
+                                                    source={{
+                                                      uri: subCategory.image,
+                                                    }}
+                                                    style={
+                                                      s.categorySubBannerImage
+                                                    }
+                                                    resizeMode="cover"
+                                                  />
+                                                ) : (
+                                                  <View
+                                                    style={[
+                                                      s.categorySubBannerIcon,
+                                                      {
+                                                        backgroundColor:
+                                                          categoryAccent,
+                                                      },
+                                                    ]}
+                                                  >
+                                                    <Ionicons
+                                                      name="layers-outline"
+                                                      size={26}
+                                                      color="#FFFFFF"
+                                                    />
+                                                  </View>
+                                                )}
+                                                <View
+                                                  style={
+                                                    s.categorySubBannerBadge
+                                                  }
+                                                >
+                                                  <Text
+                                                    style={
+                                                      s.categorySubBannerBadgeText
+                                                    }
+                                                  >
+                                                    COLLECTION
+                                                  </Text>
+                                                </View>
+                                                {selected ? (
+                                                  <View
+                                                    style={[
+                                                      s.categorySubBannerSelected,
+                                                      {
+                                                        backgroundColor:
+                                                          categoryAccent,
+                                                      },
+                                                    ]}
+                                                  >
+                                                    <Ionicons
+                                                      name="checkmark"
+                                                      size={13}
+                                                      color="#FFFFFF"
+                                                    />
+                                                  </View>
+                                                ) : null}
+                                              </View>
+                                              <View
+                                                style={
+                                                  s.categorySubBannerFooter
+                                                }
+                                              >
+                                                <Text
+                                                  style={
+                                                    s.categorySubBannerTitle
+                                                  }
+                                                  numberOfLines={1}
+                                                >
+                                                  {subCategory.name}
+                                                </Text>
+                                                <Text
+                                                  style={
+                                                    s.categorySubBannerMeta
+                                                  }
+                                                >
+                                                  Shop now
+                                                </Text>
+                                                <View
+                                                  style={[
+                                                    s.categorySubBannerArrow,
+                                                    {
+                                                      backgroundColor:
+                                                        categoryAccent,
+                                                    },
+                                                  ]}
+                                                >
+                                                  <Ionicons
+                                                    name="arrow-forward"
+                                                    size={14}
+                                                    color="#FFFFFF"
+                                                  />
+                                                </View>
+                                              </View>
+                                            </Pressable>
+                                          );
+                                        },
+                                      )}
+                                </View>
+                                <View
+                                  style={[
+                                    s.categoryQuickInfo,
+                                    {
+                                      borderColor: categorySoft,
+                                      backgroundColor: categoryTint,
+                                    },
+                                  ]}
+                                >
                                   <View style={s.categoryQuickInfoItem}>
                                     <Ionicons
                                       name="shield-checkmark-outline"
@@ -4771,12 +5208,17 @@ export default function HomeScreen() {
                       >
                         <SectionHeader
                           title={
-                            selectedCategory === "All"
-                              ? "All products"
-                              : categories.find(
+                            selectedSubCategory !== "All"
+                              ? subCategories.find(
                                   (item) =>
-                                    String(item._id) === selectedCategory,
-                                )?.name || "Category products"
+                                    String(item._id) === selectedSubCategory,
+                                )?.name || "Subcategory products"
+                              : selectedCategory === "All"
+                                ? "All products"
+                                : categories.find(
+                                    (item) =>
+                                      String(item._id) === selectedCategory,
+                                  )?.name || "Category products"
                           }
                           subtitle={`${sortedResults.length} ${sortedResults.length === 1 ? "product" : "products"} available`}
                         />
@@ -4820,33 +5262,38 @@ export default function HomeScreen() {
                             ]}
                             keyboardShouldPersistTaps="handled"
                           >
-                            <Pressable
-                              onPress={() => setFilterOpen(true)}
-                              style={[
-                                s.sortChip,
-                                s.filterTrigger,
-                                activeFilterCount > 0 && s.sortChipActive,
-                              ]}
-                              accessibilityRole="button"
-                              accessibilityLabel="Open all product filters"
-                            >
-                              <Ionicons
-                                name="options-outline"
-                                size={16}
-                                color={activeFilterCount > 0 ? "#fff" : C.brand}
-                              />
-                              <Text
+                            {selectedCategory === "All" ? (
+                              <Pressable
+                                onPress={() => setFilterOpen(true)}
                                 style={[
-                                  s.sortChipText,
-                                  activeFilterCount > 0 && s.sortChipTextActive,
+                                  s.sortChip,
+                                  s.filterTrigger,
+                                  activeFilterCount > 0 && s.sortChipActive,
                                 ]}
+                                accessibilityRole="button"
+                                accessibilityLabel="Open all product filters"
                               >
-                                Filters
-                                {activeFilterCount
-                                  ? ` · ${activeFilterCount}`
-                                  : ""}
-                              </Text>
-                            </Pressable>
+                                <Ionicons
+                                  name="options-outline"
+                                  size={16}
+                                  color={
+                                    activeFilterCount > 0 ? "#fff" : C.brand
+                                  }
+                                />
+                                <Text
+                                  style={[
+                                    s.sortChipText,
+                                    activeFilterCount > 0 &&
+                                      s.sortChipTextActive,
+                                  ]}
+                                >
+                                  Filters
+                                  {activeFilterCount
+                                    ? ` · ${activeFilterCount}`
+                                    : ""}
+                                </Text>
+                              </Pressable>
+                            ) : null}
                             <Pressable
                               onPress={() => setFilterOpen(true)}
                               style={s.sortChip}
@@ -4930,30 +5377,35 @@ export default function HomeScreen() {
                                 .slice(0, visibleCount)
                                 .map((p, i) => renderCard(p, gridCardW, i))}
                             </View>
-                            {sortedResults.length > visibleCount ? (
-                              <Pressable
-                                style={s.moreBtn}
-                                onPress={() =>
-                                  setVisibleCount((c) => c + PAGE_SIZE)
-                                }
-                                accessibilityRole="button"
+                            {visibleCount < sortedResults.length ? (
+                              <View
+                                style={{
+                                  width: "100%",
+                                  minHeight: 54,
+                                  paddingVertical: 18,
+                                  alignItems: "center",
+                                  justifyContent: "center",
+                                }}
                               >
-                                <LinearGradient
-                                  colors={["#2563EB", "#312E81", "#7C3AED"]}
-                                  start={{ x: 0, y: 0.5 }}
-                                  end={{ x: 1, y: 0.5 }}
-                                  style={s.moreBtnGradient}
-                                >
-                                  <Text style={s.moreBtnText}>
-                                    Show more products
-                                  </Text>
-                                  <Ionicons
-                                    name="chevron-down"
-                                    size={16}
-                                    color="#FFFFFF"
-                                  />
-                                </LinearGradient>
-                              </Pressable>
+                                {loadingMoreProducts ? (
+                                  <>
+                                    <ActivityIndicator
+                                      size="small"
+                                      color={categoryAccent}
+                                    />
+                                    <Text
+                                      style={{
+                                        marginTop: 8,
+                                        fontSize: 12,
+                                        fontWeight: "600",
+                                        color: C.inkSoft,
+                                      }}
+                                    >
+                                      Loading more products...
+                                    </Text>
+                                  </>
+                                ) : null}
+                              </View>
                             ) : null}
                           </>
                         ) : (
@@ -4980,7 +5432,7 @@ export default function HomeScreen() {
           </ScrollView>
 
           {/* Floating cart */}
-          {isAuthenticated && cartCount > 3 ? (
+          {isAuthenticated && cartCount > 0 ? (
             <Animated.View
               style={[
                 s.cartWrap,
@@ -5038,7 +5490,7 @@ export default function HomeScreen() {
               >
                 <LinearGradient
                   pointerEvents="none"
-                  colors={["#2563EB", "#312E81", "#7C3AED"]}
+                  colors={[categoryAccent, categoryAccent, categoryAccent]}
                   start={{ x: 0, y: 0 }}
                   end={{ x: 1, y: 1 }}
                   style={StyleSheet.absoluteFill}
@@ -5091,7 +5543,27 @@ export default function HomeScreen() {
           {/* Scroll to top */}
           {showTop ? (
             <Animated.View
-              style={[s.topBtnWrap, { transform: [{ translateY: cartShift }] }]}
+              style={[
+                s.topBtnWrap,
+                {
+                  transform: [
+                    { translateY: cartShift },
+                    {
+                      translateY: topButtonAnim.interpolate({
+                        inputRange: [0, 1],
+                        outputRange: [18, 0],
+                      }),
+                    },
+                    {
+                      scale: topButtonAnim.interpolate({
+                        inputRange: [0, 1],
+                        outputRange: [0.82, 1],
+                      }),
+                    },
+                  ],
+                  opacity: topButtonAnim,
+                },
+              ]}
             >
               <Pressable
                 style={s.topBtn}
@@ -5103,7 +5575,7 @@ export default function HomeScreen() {
                 accessibilityLabel="Back to top"
               >
                 <LinearGradient
-                  colors={["#7100fc", "#322ad3", "#aaa1a1"]}
+                  colors={[categoryAccent, categoryAccent, categoryAccent]}
                   start={{ x: 0, y: 0.5 }}
                   end={{ x: 1, y: 0.5 }}
                   style={s.topBtnGradient}
@@ -5148,7 +5620,7 @@ export default function HomeScreen() {
                       hitSlop={10}
                     >
                       <View style={s.floatingModalClose}>
-                        <Ionicons name="close" size={25} color="#FFFFFF" />
+                        <Ionicons name="close" size={25} color="#000000" />
                       </View>
                     </Pressable>
                   </View>
@@ -5331,7 +5803,11 @@ export default function HomeScreen() {
                       ]}
                     >
                       <LinearGradient
-                        colors={["#2563EB", "#312E81", "#7C3AED"]}
+                        colors={[
+                          categoryAccent,
+                          categoryAccent,
+                          categoryAccent,
+                        ]}
                         start={{ x: 0, y: 0.5 }}
                         end={{ x: 1, y: 0.5 }}
                         style={s.variantPickerAddGradient}
@@ -5389,39 +5865,55 @@ export default function HomeScreen() {
                     hitSlop={10}
                   >
                     <View style={s.floatingModalClose}>
-                      <Ionicons name="close" size={25} color="#FFFFFF" />
+                      <Ionicons name="close" size={25} color="#000000" />
                     </View>
                   </Pressable>
                 </View>
                 <View
                   style={[
                     s.sheet,
-                    { maxHeight: "82%" },
+                    {
+                      maxHeight: "82%",
+                      backgroundColor: "#FFFFFF",
+                      borderTopColor: categoryAccent,
+                    },
                     keyboardVisible && { maxHeight: "82%" },
                   ]}
                 >
                   <View style={s.sheetHandle} />
-                  <View style={s.sheetHeader}>
+                  <View style={[s.sheetHeader, { backgroundColor: "#FFFFFF" }]}>
                     <View style={{ flex: 1 }}>
-                      <Text style={s.sheetTitle}>Choose delivery location</Text>
-                      <Text style={s.sheetSubtitle}>
+                      <Text style={[s.sheetTitle, { color: categoryAccent }]}>
+                        Choose delivery location
+                      </Text>
+                      <Text
+                        style={[s.sheetSubtitle, { color: categoryAccent }]}
+                      >
                         Search, use GPS, or pick a saved address
                       </Text>
                     </View>
                   </View>
 
-                  <View style={s.sheetSearch}>
-                    <Ionicons name="search" size={19} color={C.inkSoft} />
+                  <View
+                    style={[
+                      s.sheetSearch,
+                      {
+                        borderColor: `${categoryAccent}55`,
+                        backgroundColor: "#FFFFFF",
+                      },
+                    ]}
+                  >
+                    <Ionicons name="search" size={19} color={categoryAccent} />
                     <TextInput
                       value={locationSearch}
                       onChangeText={setLocationSearch}
                       placeholder="Search area, street or pincode"
-                      placeholderTextColor={C.inkMuted}
+                      placeholderTextColor={categoryAccent}
                       style={s.sheetSearchInput}
                       autoCorrect={false}
                       autoCapitalize="words"
                       returnKeyType="search"
-                      selectionColor={C.brand}
+                      selectionColor={categoryAccent}
                     />
                     {locationSearch.length > 0 ? (
                       <Pressable
@@ -5444,7 +5936,14 @@ export default function HomeScreen() {
                   {!locationSearch.trim() ? (
                     <View style={s.quickActions}>
                       <Pressable
-                        style={[s.quickAction, detecting && { opacity: 0.6 }]}
+                        style={[
+                          s.quickAction,
+                          {
+                            borderColor: `${categoryAccent}35`,
+                            backgroundColor: categorySoft,
+                          },
+                          detecting && { opacity: 0.6 },
+                        ]}
                         disabled={detecting}
                         onPress={useCurrentLocation}
                         accessibilityRole="button"
@@ -5452,14 +5951,22 @@ export default function HomeScreen() {
                         <Ionicons
                           name={detecting ? "locate-outline" : "navigate"}
                           size={20}
-                          color={C.brand}
+                          color={categoryAccent}
                         />
-                        <Text style={s.quickActionText}>
+                        <Text
+                          style={[s.quickActionText, { color: categoryAccent }]}
+                        >
                           {detecting ? "Detecting…" : "Use current location"}
                         </Text>
                       </Pressable>
                       <Pressable
-                        style={s.quickAction}
+                        style={[
+                          s.quickAction,
+                          {
+                            borderColor: `${categoryAccent}35`,
+                            backgroundColor: categorySoft,
+                          },
+                        ]}
                         onPress={() => {
                           closeLocation();
                           router.push("/checkout/add-address");
@@ -5469,14 +5976,18 @@ export default function HomeScreen() {
                         <Ionicons
                           name="add-circle-outline"
                           size={21}
-                          color={C.brand}
+                          color={categoryAccent}
                         />
-                        <Text style={s.quickActionText}>Add new address</Text>
+                        <Text
+                          style={[s.quickActionText, { color: categoryAccent }]}
+                        >
+                          Add new address
+                        </Text>
                       </Pressable>
                     </View>
                   ) : null}
 
-                  <Text style={s.listLabel}>
+                  <Text style={[s.listLabel, { color: categoryAccent }]}>
                     {locationSearch.trim()
                       ? "Search results"
                       : `Saved addresses${savedAddresses.length ? ` (${savedAddresses.length})` : ""}`}
@@ -5581,7 +6092,9 @@ export default function HomeScreen() {
                         resizeMode="contain"
                         accessibilityLabel="Location map illustration"
                       />
-                      <Text style={s.emptyTitle}>No saved addresses</Text>
+                      <Text style={[s.emptyTitle, { color: categoryAccent }]}>
+                        No saved addresses
+                      </Text>
                       <Text style={s.statusText}>
                         Add one to check out faster.
                       </Text>
@@ -5603,14 +6116,25 @@ export default function HomeScreen() {
                             key={String(a._id)}
                             style={({ pressed }) => [
                               s.addressCard,
-                              selected && s.addressCardSelected,
+                              selected && [
+                                s.addressCardSelected,
+                                {
+                                  borderColor: categoryAccent,
+                                  backgroundColor: categorySoft,
+                                },
+                              ],
                               pressed && { opacity: 0.85 },
                             ]}
                             onPress={() => chooseLocation(label)}
                             accessibilityRole="button"
                             accessibilityState={{ selected }}
                           >
-                            <View style={s.addressIcon}>
+                            <View
+                              style={[
+                                s.addressIcon,
+                                { backgroundColor: categorySoft },
+                              ]}
+                            >
                               <Ionicons
                                 name={
                                   a.label?.toLowerCase() === "work"
@@ -5618,7 +6142,7 @@ export default function HomeScreen() {
                                     : "home-outline"
                                 }
                                 size={22}
-                                color={C.ink}
+                                color={categoryAccent}
                               />
                             </View>
                             <View style={{ flex: 1, minWidth: 0 }}>
@@ -5628,29 +6152,58 @@ export default function HomeScreen() {
                                   alignItems: "center",
                                 }}
                               >
-                                <Text style={s.addressName} numberOfLines={1}>
+                                <Text
+                                  style={[
+                                    s.addressName,
+                                    { color: categoryAccent },
+                                  ]}
+                                  numberOfLines={1}
+                                >
                                   {a.fullName || "Delivery address"}
                                 </Text>
                                 {a.label ? (
-                                  <View style={s.addressTag}>
-                                    <Text style={s.addressTagText}>
+                                  <View
+                                    style={[
+                                      s.addressTag,
+                                      { backgroundColor: categorySoft },
+                                    ]}
+                                  >
+                                    <Text
+                                      style={[
+                                        s.addressTagText,
+                                        { color: categoryAccent },
+                                      ]}
+                                    >
                                       {a.label}
                                     </Text>
                                   </View>
                                 ) : null}
                               </View>
-                              <Text style={s.addressDetails} numberOfLines={3}>
+                              <Text
+                                style={[
+                                  s.addressDetails,
+                                  { color: categoryAccent },
+                                ]}
+                                numberOfLines={3}
+                              >
                                 {formatAddressFull(a)}
                               </Text>
                               {a.phone ? (
-                                <Text style={s.addressPhone}>{a.phone}</Text>
+                                <Text
+                                  style={[
+                                    s.addressPhone,
+                                    { color: categoryAccent },
+                                  ]}
+                                >
+                                  {a.phone}
+                                </Text>
                               ) : null}
                             </View>
                             {selected ? (
                               <Ionicons
                                 name="checkmark-circle"
                                 size={22}
-                                color={C.brand}
+                                color={categoryAccent}
                                 style={{ marginLeft: 6 }}
                               />
                             ) : null}
@@ -5712,7 +6265,7 @@ export default function HomeScreen() {
                   hitSlop={10}
                 >
                   <View style={s.floatingModalClose}>
-                    <Ionicons name="close" size={25} color="#FFFFFF" />
+                    <Ionicons name="close" size={25} color="#000000" />
                   </View>
                 </Pressable>
               </View>
@@ -5781,7 +6334,7 @@ export default function HomeScreen() {
                     }
                   >
                     <LinearGradient
-                      colors={["#2563EB", "#312E81", "#7C3AED"]}
+                      colors={[categoryAccent, categoryAccent, categoryAccent]}
                       locations={[0, 0.52, 1]}
                       start={{ x: 0, y: 0.5 }}
                       end={{ x: 1, y: 0.5 }}
@@ -6091,7 +6644,7 @@ export default function HomeScreen() {
                   hitSlop={10}
                 >
                   <View style={s.floatingModalClose}>
-                    <Ionicons name="close" size={25} color="#FFFFFF" />
+                    <Ionicons name="close" size={25} color="#000000" />
                   </View>
                 </Pressable>
               </View>
@@ -6200,7 +6753,7 @@ export default function HomeScreen() {
                   hitSlop={10}
                 >
                   <View style={s.floatingModalClose}>
-                    <Ionicons name="close" size={25} color="#FFFFFF" />
+                    <Ionicons name="close" size={25} color="#000000" />
                   </View>
                 </Pressable>
               </View>
@@ -6816,7 +7369,7 @@ export default function HomeScreen() {
                     }}
                   >
                     <LinearGradient
-                      colors={["#2563EB", "#312E81", "#7C3AED"]}
+                      colors={[categoryAccent, categoryAccent, categoryAccent]}
                       start={{ x: 0, y: 0 }}
                       end={{ x: 1, y: 1 }}
                       style={s.filterFooterButtonGradient}
@@ -6850,7 +7403,7 @@ export default function HomeScreen() {
                     }}
                   >
                     <LinearGradient
-                      colors={["#2563EB", "#312E81", "#7C3AED"]}
+                      colors={[categoryAccent, categoryAccent, categoryAccent]}
                       start={{ x: 0, y: 0 }}
                       end={{ x: 1, y: 0 }}
                       style={s.filterApplyGradient}
@@ -6890,7 +7443,14 @@ export default function HomeScreen() {
               >
                 {/* Edge-to-edge hero image, including behind the status bar. */}
                 {bannerCollection?.imageUrl ? (
-                  <View style={{ width: "100%", height: 238, backgroundColor: C.brandDark, overflow: "hidden" }}>
+                  <View
+                    style={{
+                      width: "100%",
+                      height: 238,
+                      backgroundColor: C.brandDark,
+                      overflow: "hidden",
+                    }}
+                  >
                     <ExpoImage
                       source={{ uri: bannerCollection.imageUrl }}
                       style={{ width: "100%", height: "100%" }}
@@ -6898,10 +7458,37 @@ export default function HomeScreen() {
                       priority="high"
                       transition={100}
                     />
-                    <View style={{ position: "absolute", left: 0, right: 0, bottom: 0, height: 68, backgroundColor: "rgba(0,0,0,0.12)" }} />
+                    <View
+                      style={{
+                        position: "absolute",
+                        left: 0,
+                        right: 0,
+                        bottom: 0,
+                        height: 68,
+                        backgroundColor: "rgba(0,0,0,0.12)",
+                      }}
+                    />
                     <Pressable
-                      onPress={() => { setBannerCollection(null); startBannerAuto(); }}
-                      style={{ position: "absolute", top: 12, right: 16, width: 42, height: 42, borderRadius: 21, backgroundColor: "rgba(255,255,255,0.96)", alignItems: "center", justifyContent: "center", elevation: 5, shadowColor: "#000", shadowOpacity: 0.16, shadowRadius: 8, shadowOffset: { width: 0, height: 3 } }}
+                      onPress={() => {
+                        setBannerCollection(null);
+                        startBannerAuto();
+                      }}
+                      style={{
+                        position: "absolute",
+                        top: 12,
+                        right: 16,
+                        width: 42,
+                        height: 42,
+                        borderRadius: 21,
+                        backgroundColor: "rgba(255,255,255,0.96)",
+                        alignItems: "center",
+                        justifyContent: "center",
+                        elevation: 5,
+                        shadowColor: "#000",
+                        shadowOpacity: 0.16,
+                        shadowRadius: 8,
+                        shadowOffset: { width: 0, height: 3 },
+                      }}
                       accessibilityRole="button"
                       accessibilityLabel="Close banner products"
                     >
@@ -6911,18 +7498,55 @@ export default function HomeScreen() {
                 ) : null}
 
                 {/* Collection title / count */}
-                <View style={{ paddingHorizontal: GUTTER, paddingTop: 16, paddingBottom: 14, backgroundColor: "#FFFFFF", borderBottomWidth: 1, borderBottomColor: C.line }}>
-                  <Text numberOfLines={2} style={{ color: C.ink, fontSize: 21, fontWeight: "900", letterSpacing: -0.35 }}>
+                <View
+                  style={{
+                    paddingHorizontal: GUTTER,
+                    paddingTop: 16,
+                    paddingBottom: 14,
+                    backgroundColor: "#FFFFFF",
+                    borderBottomWidth: 1,
+                    borderBottomColor: C.line,
+                  }}
+                >
+                  <Text
+                    numberOfLines={2}
+                    style={{
+                      color: C.ink,
+                      fontSize: 21,
+                      fontWeight: "900",
+                      letterSpacing: -0.35,
+                    }}
+                  >
                     {bannerCollection?.title || "Featured products"}
                   </Text>
-                  <View style={{ flexDirection: "row", alignItems: "center", marginTop: 7 }}>
-                    <View style={{ width: 6, height: 6, borderRadius: 3, backgroundColor: C.brand, marginRight: 7 }} />
-                    <Text style={{ color: C.inkSoft, fontSize: 13, fontWeight: "600" }}>
-                      {bannerCollection?.products.length || 0} handpicked products
+                  <View
+                    style={{
+                      flexDirection: "row",
+                      alignItems: "center",
+                      marginTop: 7,
+                    }}
+                  >
+                    <View
+                      style={{
+                        width: 6,
+                        height: 6,
+                        borderRadius: 3,
+                        backgroundColor: C.brand,
+                        marginRight: 7,
+                      }}
+                    />
+                    <Text
+                      style={{
+                        color: C.inkSoft,
+                        fontSize: 13,
+                        fontWeight: "600",
+                      }}
+                    >
+                      {bannerCollection?.products.length || 0} handpicked
+                      products
                     </Text>
                   </View>
                 </View>
-
 
                 {bannerCollection?.products.length ? (
                   <View style={{ paddingTop: 14 }}>
@@ -6933,13 +7557,36 @@ export default function HomeScreen() {
                     </View>
                   </View>
                 ) : (
-                  <View style={{ flex: 1, minHeight: 260, alignItems: "center", justifyContent: "center", padding: 28 }}>
+                  <View
+                    style={{
+                      flex: 1,
+                      minHeight: 260,
+                      alignItems: "center",
+                      justifyContent: "center",
+                      padding: 28,
+                    }}
+                  >
                     <Ionicons name="bag-outline" size={42} color={C.inkMuted} />
-                    <Text style={{ marginTop: 12, color: C.ink, fontSize: 16, fontWeight: "700" }}>
+                    <Text
+                      style={{
+                        marginTop: 12,
+                        color: C.ink,
+                        fontSize: 16,
+                        fontWeight: "700",
+                      }}
+                    >
                       No products available
                     </Text>
-                    <Text style={{ marginTop: 6, color: C.inkSoft, fontSize: 13, textAlign: "center" }}>
-                      The products selected for this banner may be unavailable right now.
+                    <Text
+                      style={{
+                        marginTop: 6,
+                        color: C.inkSoft,
+                        fontSize: 13,
+                        textAlign: "center",
+                      }}
+                    >
+                      The products selected for this banner may be unavailable
+                      right now.
                     </Text>
                   </View>
                 )}
@@ -6947,6 +7594,484 @@ export default function HomeScreen() {
             </SafeAreaView>
           </Modal>
 
+          {/* Category/subcategory quick-commerce shop modal */}
+          <Modal
+            visible={subcategoryShopOpen}
+            animationType="slide"
+            presentationStyle="fullScreen"
+            statusBarTranslucent={false}
+            onRequestClose={() => setSubcategoryShopOpen(false)}
+          >
+            <SafeAreaView
+              style={{ flex: 1, backgroundColor: "#FFFFFF" }}
+              edges={["top", "left", "right", "bottom"]}
+            >
+              <View
+                style={{
+                  flexDirection: "row",
+                  alignItems: "center",
+                  paddingHorizontal: 14,
+                  paddingVertical: 12,
+                  borderBottomWidth: 1,
+                  borderBottomColor: `${categoryAccent}30`,
+                  backgroundColor: "#FFFFFF",
+                }}
+              >
+                <Text
+                  style={{
+                    flex: 1,
+                    fontSize: 19,
+                    fontWeight: "800",
+                    color: categoryAccent,
+                  }}
+                  numberOfLines={1}
+                >
+                  {subCategories.find(
+                    (sc) => String(sc._id) === shopSubCategoryId,
+                  )?.name || "Shop products"}
+                </Text>
+                <Pressable
+                  onPress={() => setSubcategoryShopOpen(false)}
+                  style={{
+                    width: 38,
+                    height: 38,
+                    borderRadius: 19,
+                    backgroundColor: `${categoryAccent}18`,
+                    alignItems: "center",
+                    justifyContent: "center",
+                  }}
+                  accessibilityRole="button"
+                  accessibilityLabel="Close product modal"
+                >
+                  <Ionicons name="close" size={23} color={C.ink} />
+                </Pressable>
+              </View>
+              <View style={{ flex: 1, flexDirection: "row" }}>
+                {/* Sidebar: only subcategories belonging to the active category */}
+                <ScrollView
+                  style={{
+                    width: 84,
+                    maxWidth: 84,
+                    flexBasis: 84,
+                    flexGrow: 0,
+                    flexShrink: 0,
+                    backgroundColor: "#F7F8FA",
+                  }}
+                  showsVerticalScrollIndicator={false}
+                  contentContainerStyle={{ paddingBottom: 24 }}
+                >
+                  {subCategories.map((subCategory) => {
+                    const active =
+                      String(subCategory._id) === shopSubCategoryId;
+                    return (
+                      <Pressable
+                        key={`shop-sidebar-${subCategory._id}`}
+                        onPress={() => {
+                          setShopSubCategoryId(String(subCategory._id));
+                          setShopSearch("");
+                          setShopBrand("All");
+                        }}
+                        style={{
+                          minHeight: 108,
+                          paddingHorizontal: 7,
+                          paddingVertical: 10,
+                          alignItems: "center",
+                          justifyContent: "center",
+                          backgroundColor: active ? "#FFFFFF" : "transparent",
+                          borderLeftWidth: active ? 4 : 0,
+                          borderLeftColor: categoryAccent,
+                        }}
+                      >
+                        <View
+                          style={{
+                            width: 66,
+                            height: 66,
+                            borderRadius: 33,
+                            overflow: "hidden",
+                            backgroundColor: categorySoft,
+                            alignItems: "center",
+                            justifyContent: "center",
+                          }}
+                        >
+                          {subCategory.image ? (
+                            <CachedImage
+                              source={{ uri: subCategory.image }}
+                              style={{ width: "100%", height: "100%" }}
+                              resizeMode="cover"
+                            />
+                          ) : (
+                            <Ionicons
+                              name="layers-outline"
+                              size={24}
+                              color={categoryAccent}
+                            />
+                          )}
+                        </View>
+                        <Text
+                          numberOfLines={2}
+                          style={{
+                            marginTop: 6,
+                            fontSize: 11,
+                            textAlign: "center",
+                            color: active ? C.ink : C.inkSoft,
+                            fontWeight: active ? "800" : "500",
+                          }}
+                        >
+                          {subCategory.name}
+                        </Text>
+                      </Pressable>
+                    );
+                  })}
+                </ScrollView>
+                <View
+                  onLayout={(event) => {
+                    const measured = event.nativeEvent.layout.width;
+                    if (measured > 0 && Math.abs(measured - shopPaneWidth) > 1)
+                      setShopPaneWidth(measured);
+                  }}
+                  style={{
+                    flex: 1,
+                    flexBasis: 0,
+                    minWidth: 0,
+                    width: 0,
+                    backgroundColor: "#FFFFFF",
+                  }}
+                >
+                  <View
+                    style={{
+                      paddingHorizontal: 8,
+                      paddingVertical: 10,
+                      borderBottomWidth: 1,
+                      borderBottomColor: `${categoryAccent}22`,
+                      backgroundColor: "#FFFFFF",
+                    }}
+                  >
+                    <View
+                      style={{
+                        height: 40,
+                        borderRadius: 12,
+                        backgroundColor: "#F5F6F8",
+                        flexDirection: "row",
+                        alignItems: "center",
+                        paddingHorizontal: 10,
+                      }}
+                    >
+                      <Ionicons name="search" size={17} color="#7B8190" />
+                      <TextInput
+                        value={shopSearch}
+                        onChangeText={setShopSearch}
+                        placeholder={`Search ${subCategories.find((sc) => String(sc._id) === shopSubCategoryId)?.name || "products"}`}
+                        placeholderTextColor="#8C92A0"
+                        style={{
+                          flex: 1,
+                          marginLeft: 7,
+                          paddingVertical: 0,
+                          fontSize: 13,
+                          color: C.ink,
+                        }}
+                        returnKeyType="search"
+                      />
+                    </View>
+                    <Text
+                      style={{ marginTop: 8, fontSize: 11, color: C.inkSoft }}
+                    >
+                      {(() => {
+                        const count = products.filter((p) => {
+                          if (
+                            getRefId(p.category) !== selectedCategory ||
+                            getRefId(p.subCategory) !== shopSubCategoryId ||
+                            !p.title
+                              .toLowerCase()
+                              .includes(shopSearch.trim().toLowerCase())
+                          )
+                            return false;
+                          const b: any = p.brand;
+                          const brandName = (
+                            typeof b === "object"
+                              ? b?.name || b?.title || ""
+                              : b || ""
+                          )
+                            .toString()
+                            .trim();
+                          return (
+                            shopBrand === "All" ||
+                            brandName.toLowerCase() === shopBrand.toLowerCase()
+                          );
+                        }).length;
+                        return `${count} products`;
+                      })()}
+                    </Text>
+                    {(() => {
+                      const subcategoryProducts = products.filter(
+                        (p) =>
+                          getRefId(p.category) === selectedCategory &&
+                          getRefId(p.subCategory) === shopSubCategoryId,
+                      );
+                      const brandCards = Array.from(
+                        subcategoryProducts
+                          .reduce((map, p) => {
+                            const b: any = p.brand;
+                            const brandName = (
+                              typeof b === "object"
+                                ? b?.name || b?.title || ""
+                                : b || ""
+                            )
+                              .toString()
+                              .trim();
+                            if (!brandName) return map;
+                            const normalizedBrandKey = brandName
+                              .toLowerCase()
+                              .replace(/[’']/g, "")
+                              .replace(/[^a-z0-9]+/g, " ")
+                              .trim();
+                            const compactBrandKey = normalizedBrandKey.replace(
+                              /\s+/g,
+                              "",
+                            );
+                            const rawLogo =
+                              b && typeof b === "object"
+                                ? b.logo?.url ||
+                                  b.logo?.secure_url ||
+                                  b.logo ||
+                                  b.logoImage?.url ||
+                                  b.logoImage?.secure_url ||
+                                  b.logoImage ||
+                                  b.brandImage?.url ||
+                                  b.brandImage?.secure_url ||
+                                  b.brandImage ||
+                                  b.logoUrl ||
+                                  b.image?.url ||
+                                  b.image?.secure_url ||
+                                  b.image
+                                : undefined;
+                            const logo =
+                              (typeof rawLogo === "string" &&
+                              /^https?:\/\//i.test(rawLogo)
+                                ? rawLogo
+                                : undefined) ||
+                              brandLogoLookup[normalizedBrandKey] ||
+                              brandLogoLookup[compactBrandKey] ||
+                              BRAND_LOGO_MAP[brandName];
+                            if (!map.has(brandName))
+                              map.set(brandName, {
+                                name: brandName,
+                                image:
+                                  typeof logo === "string" ? logo : undefined,
+                              });
+                            return map;
+                          }, new Map<string, { name: string; image?: string }>())
+                          .values(),
+                      ).sort((a, b) => a.name.localeCompare(b.name));
+                      return brandCards.length ? (
+                        <ScrollView
+                          horizontal
+                          showsHorizontalScrollIndicator={false}
+                          style={{ marginTop: 8 }}
+                          contentContainerStyle={{
+                            gap: 7,
+                            paddingRight: 4,
+                            paddingVertical: 2,
+                          }}
+                        >
+                          {[
+                            { name: "All", image: undefined },
+                            ...brandCards,
+                          ].map((brand) => {
+                            const active = shopBrand === brand.name;
+                            return (
+                              <Pressable
+                                key={`shop-brand-${brand.name}`}
+                                onPress={() => setShopBrand(brand.name)}
+                                style={{
+                                  width: 62,
+                                  minHeight: 66,
+                                  alignItems: "center",
+                                  justifyContent: "center",
+                                  borderRadius: 14,
+                                  borderWidth: 1,
+                                  borderColor: active
+                                    ? categoryAccent
+                                    : "#E3E5EA",
+                                  backgroundColor: active
+                                    ? categorySoft
+                                    : "#FFFFFF",
+                                  paddingHorizontal: 4,
+                                  paddingVertical: 5,
+                                }}
+                              >
+                                {brand.image ? (
+                                  <CachedImage
+                                    source={{ uri: brand.image }}
+                                    style={{
+                                      width: 34,
+                                      height: 34,
+                                      borderRadius: 9,
+                                      backgroundColor: "#FFFFFF",
+                                    }}
+                                    resizeMode="contain"
+                                  />
+                                ) : (
+                                  <View
+                                    style={{
+                                      width: 34,
+                                      height: 34,
+                                      borderRadius: 9,
+                                      alignItems: "center",
+                                      justifyContent: "center",
+                                      backgroundColor: active
+                                        ? categorySoft
+                                        : "#F3F4F7",
+                                    }}
+                                  >
+                                    <Ionicons
+                                      name={
+                                        brand.name === "All"
+                                          ? "apps-outline"
+                                          : "pricetag-outline"
+                                      }
+                                      size={18}
+                                      color={
+                                        active ? categoryAccent : C.inkSoft
+                                      }
+                                    />
+                                  </View>
+                                )}
+                                <Text
+                                  numberOfLines={1}
+                                  style={{
+                                    marginTop: 4,
+                                    width: "100%",
+                                    textAlign: "center",
+                                    fontSize: 9.5,
+                                    fontWeight: active ? "800" : "600",
+                                    color: active ? categoryAccent : C.inkSoft,
+                                  }}
+                                >
+                                  {brand.name}
+                                </Text>
+                              </Pressable>
+                            );
+                          })}
+                        </ScrollView>
+                      ) : null;
+                    })()}
+                  </View>
+                  {(() => {
+                    const modalProducts = products.filter((p) => {
+                      if (
+                        getRefId(p.category) !== selectedCategory ||
+                        getRefId(p.subCategory) !== shopSubCategoryId
+                      )
+                        return false;
+                      if (
+                        !p.title
+                          .toLowerCase()
+                          .includes(shopSearch.trim().toLowerCase())
+                      )
+                        return false;
+                      const b: any = p.brand;
+                      const brandName = (
+                        typeof b === "object"
+                          ? b?.name || b?.title || ""
+                          : b || ""
+                      )
+                        .toString()
+                        .trim();
+                      return (
+                        shopBrand === "All" ||
+                        brandName.toLowerCase() === shopBrand.toLowerCase()
+                      );
+                    });
+                    const paneWidth =
+                      shopPaneWidth || Math.max(0, screenWidth - 84);
+                    const cardWidth = Math.max(
+                      0,
+                      Math.floor((paneWidth - 18) / 2),
+                    );
+                    const rows: Product[][] = [];
+                    for (let i = 0; i < modalProducts.length; i += 2)
+                      rows.push(modalProducts.slice(i, i + 2));
+                    return modalProducts.length ? (
+                      <ScrollView
+                        key={`shop-products-${shopSubCategoryId}`}
+                        contentContainerStyle={{
+                          paddingHorizontal: 6,
+                          paddingTop: 6,
+                          paddingBottom: 110,
+                          gap: 10,
+                        }}
+                        showsVerticalScrollIndicator={false}
+                        nestedScrollEnabled
+                      >
+                        {rows.map((row, rowIndex) => (
+                          <View
+                            key={`shop-row-${rowIndex}`}
+                            style={{
+                              flexDirection: "row",
+                              gap: 6,
+                              alignItems: "flex-start",
+                            }}
+                          >
+                            {row.map((item, index) => (
+                              <View
+                                key={`shop-product-${item._id}`}
+                                style={{ width: cardWidth, flexShrink: 0 }}
+                              >
+                                {renderCard(
+                                  item,
+                                  cardWidth,
+                                  rowIndex * 2 + index,
+                                  true,
+                                )}
+                              </View>
+                            ))}
+                            {row.length === 1 ? (
+                              <View style={{ width: cardWidth }} />
+                            ) : null}
+                          </View>
+                        ))}
+                      </ScrollView>
+                    ) : (
+                      <View
+                        style={{
+                          flex: 1,
+                          alignItems: "center",
+                          justifyContent: "center",
+                          padding: 24,
+                        }}
+                      >
+                        <Ionicons
+                          name="search-outline"
+                          size={38}
+                          color="#A0A5B1"
+                        />
+                        <Text
+                          style={{
+                            marginTop: 10,
+                            fontSize: 14,
+                            fontWeight: "700",
+                            color: C.ink,
+                          }}
+                        >
+                          No products found
+                        </Text>
+                        <Text
+                          style={{
+                            marginTop: 4,
+                            fontSize: 12,
+                            color: C.inkSoft,
+                            textAlign: "center",
+                          }}
+                        >
+                          Try another subcategory or search term.
+                        </Text>
+                      </View>
+                    );
+                  })()}
+                </View>
+              </View>
+            </SafeAreaView>
+          </Modal>
 
           <Toast toast={toast} />
         </SafeAreaView>
@@ -6986,6 +8111,8 @@ const s = StyleSheet.create({
     paddingBottom: 15,
     overflow: "hidden",
     backgroundColor: "#312E81",
+    zIndex: 60,
+    elevation: 10,
   },
   // deliveryEtaRow: {
   //   minHeight: 43,
@@ -7049,8 +8176,6 @@ const s = StyleSheet.create({
     justifyContent: "space-between",
   },
   stickyHeaderBackdrop: {
-    // Purple backing remains visible only in the rounded top corners.
-    backgroundColor: "#312E81",
     width: "100%",
     alignSelf: "stretch",
   },
@@ -7079,10 +8204,10 @@ const s = StyleSheet.create({
     minHeight: 44,
   },
   locationIcon: {
-    width: 42,
-    height: 42,
+    width: 33,
+    height: 33,
     borderRadius: 15,
-    backgroundColor: "rgba(255,255,255,0.16)",
+    backgroundColor: "rgb(255, 255, 255)",
     borderWidth: 1,
     borderColor: "rgba(255,255,255,0.20)",
     alignItems: "center",
@@ -7103,14 +8228,14 @@ const s = StyleSheet.create({
     letterSpacing: -0.1,
   },
   bellBtn: {
-    width: 42,
-    height: 42,
+    width: 33,
+    height: 33,
     borderRadius: 15,
     alignItems: "center",
     justifyContent: "center",
-    backgroundColor: "rgba(255,255,255,0.16)",
+    backgroundColor: "rgb(255, 255, 255)",
     borderWidth: 1,
-    borderColor: "rgba(255,255,255,0.22)",
+    borderColor: "rgb(255, 255, 255)",
   },
   bellBadge: {
     position: "absolute",
@@ -7132,8 +8257,8 @@ const s = StyleSheet.create({
     width: "100%",
     backgroundColor: "#FFFFFF",
     paddingHorizontal: GUTTER,
-    paddingTop: 7,
-    paddingBottom: 9,
+    paddingTop: 3,
+    paddingBottom: 3,
     zIndex: 20,
   },
   searchGradientShell: {
@@ -7150,8 +8275,8 @@ const s = StyleSheet.create({
     width: "100%",
     marginTop: 3,
     minWidth: 0,
-    minHeight: 54,
-    borderRadius: 21,
+    minHeight: 3,
+    borderRadius: 15,
     backgroundColor: "#FFFFFF",
     flexDirection: "row",
     alignItems: "center",
@@ -7175,7 +8300,7 @@ const s = StyleSheet.create({
   searchInput: {
     flex: 1,
     minWidth: 0,
-    height: 52,
+    height: 45,
     fontSize: 15,
     lineHeight: 20,
     color: C.ink,
@@ -7188,21 +8313,21 @@ const s = StyleSheet.create({
   /* sections */
   sectionHeader: {
     paddingHorizontal: GUTTER,
-    marginBottom: 4,
+    marginBottom: 8,
     flexDirection: "row",
     alignItems: "center",
   },
   sectionTitle: {
-    fontSize: 20,
-    lineHeight: 26,
-    fontWeight: "800",
+    fontSize: 21,
+    lineHeight: 27,
+    fontWeight: "900",
     color: C.ink,
-    letterSpacing: -0.35,
+    letterSpacing: -0.5,
   },
   sectionSubtitle: {
-    marginTop: 3,
-    fontSize: 13,
-    lineHeight: 18,
+    marginTop: 4,
+    fontSize: 12.5,
+    lineHeight: 17,
     color: C.inkSoft,
   },
   seeAll: {
@@ -7212,7 +8337,7 @@ const s = StyleSheet.create({
     paddingLeft: 10,
   },
   seeAllText: { color: C.brand, fontSize: 13, fontWeight: "700" },
-  shelf: { marginTop: 22, backgroundColor: C.surface },
+  shelf: { marginTop: 24, backgroundColor: C.surface },
   shelfList: {
     flexDirection: "row",
     alignItems: "flex-start",
@@ -7237,7 +8362,7 @@ const s = StyleSheet.create({
   categoryRail: {
     backgroundColor: "transparent",
     paddingTop: 0,
-    paddingBottom: 7,
+    paddingBottom: 3,
   },
   categoryRailContent: {
     flexDirection: "row",
@@ -7265,8 +8390,8 @@ const s = StyleSheet.create({
     backgroundColor: "rgba(255,255,255,0.15)",
   },
   categoryRailImage: {
-    width: 44,
-    height: 44,
+    width: 56,
+    height: 56,
   },
   categoryRailEmoji: {
     fontSize: 25,
@@ -7294,6 +8419,7 @@ const s = StyleSheet.create({
   },
   categoryRailIndicatorActive: {
     width: "72%",
+    // The active underline is colored dynamically from the selected category.
     backgroundColor: C.brand,
   },
 
@@ -7327,14 +8453,19 @@ const s = StyleSheet.create({
 
   /* Selected category landing page */
   categoryLanding: {
-    marginTop: 10,
-    marginBottom: 12,
+    marginTop: 14,
+    marginBottom: 22,
+    borderRadius: 30,
+    overflow: "hidden",
+    backgroundColor: "#FFFFFF",
+    borderWidth: 1,
+    borderColor: "#E7EAF2",
   },
   categoryHero: {
     marginHorizontal: GUTTER,
-    minHeight: 190,
-    borderRadius: 26,
-    padding: 17,
+    minHeight: 198,
+    borderRadius: 28,
+    padding: 18,
     flexDirection: "row",
     alignItems: "center",
     overflow: "hidden",
@@ -7423,7 +8554,7 @@ const s = StyleSheet.create({
   categoryHeroImage: {
     width: "100%",
     height: "100%",
-    borderRadius: 18,
+    borderRadius: 30,
     backgroundColor: "rgba(255,255,255,0.12)",
   },
   categoryHeroImageFallback: {
@@ -7453,99 +8584,215 @@ const s = StyleSheet.create({
   },
   categorySubHeader: {
     paddingHorizontal: GUTTER,
-    marginTop: 22,
-    marginBottom: 11,
+    marginTop: 18,
+    marginBottom: 12,
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "space-between",
   },
   categorySubTitle: {
     color: C.ink,
-    fontSize: 16,
+    fontSize: 18.5,
     fontWeight: "900",
-    letterSpacing: -0.25,
+    letterSpacing: -0.6,
   },
   categorySubCaption: {
-    color: C.inkMuted,
-    fontSize: 11,
-    marginTop: 4,
+    color: C.inkSoft,
+    fontSize: 11.5,
+    fontWeight: "600",
+    marginTop: 5,
+  },
+  categorySubGrid: {
+    paddingHorizontal: GUTTER,
+    paddingBottom: 18,
+    flexDirection: "row",
+    flexWrap: "wrap",
+    justifyContent: "flex-start",
+    columnGap: 8,
+    rowGap: 12,
+  },
+  categorySubBannerTile: {
+    width: "23.2%",
+    overflow: "hidden",
+    borderRadius: 16,
+    borderWidth: 1,
+    borderColor: "#EEF0F5",
+    backgroundColor: "#FFFFFF",
+    shadowColor: "#20234A",
+    shadowOffset: { width: 0, height: 2 },
+    shadowOpacity: 0.035,
+    shadowRadius: 4,
+    elevation: 1,
+  },
+  categorySubBannerImageWrap: {
+    height: 76,
+    overflow: "hidden",
+    alignItems: "center",
+    justifyContent: "center",
+    position: "relative",
+    borderRadius: 14,
+  },
+  categorySubBannerImage: {
+    width: "100%",
+    height: "100%",
+    position: "absolute",
+  },
+  categorySubBannerIcon: {
+    width: 54,
+    height: 54,
+    borderRadius: 18,
+    alignItems: "center",
+    justifyContent: "center",
+    shadowColor: "#1E293B",
+    shadowOffset: { width: 0, height: 3 },
+    shadowOpacity: 0.12,
+    shadowRadius: 7,
+    elevation: 3,
+  },
+  categorySubBannerBadge: {
+    display: "none",
+    position: "absolute",
+    left: 9,
+    top: 9,
+    paddingHorizontal: 7,
+    paddingVertical: 4,
+    borderRadius: 7,
+    backgroundColor: "rgba(255,255,255,0.9)",
+  },
+  categorySubBannerBadgeText: {
+    fontSize: 8,
+    letterSpacing: 0.55,
+    color: "#475569",
+    fontWeight: "900",
+  },
+  categorySubBannerSelected: {
+    position: "absolute",
+    top: 9,
+    right: 9,
+    width: 23,
+    height: 23,
+    borderRadius: 12,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  categorySubBannerFooter: {
+    minHeight: 43,
+    paddingHorizontal: 3,
+    paddingTop: 7,
+    paddingBottom: 7,
+    paddingRight: 3,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  categorySubBannerTitle: {
+    fontSize: 10.5,
+    fontWeight: "800",
+    color: C.ink,
+    letterSpacing: -0.15,
+    textAlign: "center",
+  },
+  categorySubBannerMeta: {
+    display: "none",
+    fontSize: 9,
+    fontWeight: "700",
+    color: C.inkSoft,
+    marginTop: 2,
+  },
+  categorySubBannerArrow: {
+    display: "none",
+    position: "absolute",
+    right: 9,
+    bottom: 11,
+    width: 24,
+    height: 24,
+    borderRadius: 9,
+    alignItems: "center",
+    justifyContent: "center",
   },
   categorySubRail: {
     paddingHorizontal: GUTTER,
-    paddingBottom: 8,
-    gap: 9,
+    paddingBottom: 14,
+    gap: 10,
   },
   categorySubChip: {
-    minHeight: 46,
-    maxWidth: 190,
-    paddingLeft: 6,
-    paddingRight: 13,
-    borderRadius: 24,
+    width: 108,
+    minHeight: 120,
+    maxWidth: 108,
+    paddingHorizontal: 8,
+    paddingVertical: 10,
+    borderRadius: 20,
     borderWidth: 1,
-    borderColor: "#E7E5F4",
+    borderColor: "#E9ECF3",
     backgroundColor: "#FFFFFF",
-    flexDirection: "row",
+    flexDirection: "column",
     alignItems: "center",
     justifyContent: "center",
-    gap: 7,
-    shadowColor: "#312E81",
-    shadowOffset: { width: 0, height: 2 },
+    gap: 8,
+    shadowColor: "#20234A",
+    shadowOffset: { width: 0, height: 3 },
     shadowOpacity: 0.045,
-    shadowRadius: 5,
-    elevation: 1,
+    shadowRadius: 8,
+    elevation: 2,
   },
   categorySubChipActive: {
-    backgroundColor: C.brand,
+    backgroundColor: "#F7F6FF",
     borderColor: C.brand,
     shadowColor: C.brand,
-    shadowOpacity: 0.2,
-    shadowRadius: 8,
-    elevation: 3,
+    shadowOpacity: 0.08,
+    shadowRadius: 7,
+    elevation: 2,
   },
   categorySubChipImage: {
-    width: 32,
-    height: 32,
-    borderRadius: 16,
-    backgroundColor: "#EEF2FF",
+    width: 72,
+    height: 72,
+    borderRadius: 18,
+    backgroundColor: "#F7F8FC",
   },
   categorySubChipImageActive: {
-    borderWidth: 1.5,
-    borderColor: "rgba(255,255,255,0.85)",
+    borderWidth: 2,
+    borderColor: C.brand,
   },
   categorySubChipIcon: {
-    width: 32,
-    height: 32,
-    borderRadius: 16,
+    width: 46,
+    height: 46,
+    borderRadius: 15,
     backgroundColor: C.brandSoft,
     alignItems: "center",
     justifyContent: "center",
   },
+  categorySubChipIconLarge: {
+    width: 72,
+    height: 72,
+    borderRadius: 18,
+    backgroundColor: "#F0EDFF",
+  },
   categorySubChipIconActive: {
-    backgroundColor: "rgba(255,255,255,0.18)",
+    backgroundColor: C.brand,
   },
   categorySubChipText: {
     color: C.inkSoft,
-    fontSize: 11,
+    fontSize: 11.5,
     fontWeight: "800",
     flexShrink: 1,
-    maxWidth: 120,
+    maxWidth: 100,
+    textAlign: "center",
   },
   categorySubChipTextActive: {
-    color: "#FFFFFF",
+    color: C.brand,
   },
   categoryQuickInfo: {
     marginHorizontal: GUTTER,
     marginTop: 8,
-    marginBottom: 3,
-    paddingHorizontal: 12,
-    paddingVertical: 10,
-    borderRadius: 14,
+    marginBottom: 5,
+    paddingHorizontal: 14,
+    paddingVertical: 12,
+    borderRadius: 17,
     backgroundColor: "#FFFFFF",
     borderWidth: 1,
-    borderColor: "#EEF0F7",
+    borderColor: "#E9ECF4",
     flexDirection: "row",
     alignItems: "center",
-    gap: 16,
+    gap: 18,
   },
   categoryQuickInfoItem: {
     flexDirection: "row",
@@ -7611,6 +8858,15 @@ const s = StyleSheet.create({
     overflow: "hidden",
     borderRadius: 13,
     backgroundColor: "#F3F4F6",
+  },
+  skeletonImageSurface: {
+    position: "absolute",
+    left: 0,
+    right: 0,
+    top: 0,
+    bottom: 0,
+    alignItems: "center",
+    justifyContent: "center",
   },
   skeletonWishlist: {
     position: "absolute",
@@ -7735,42 +8991,46 @@ const s = StyleSheet.create({
     borderColor: "rgba(99,102,241,0.16)",
   },
 
-  catTile: {
-    width: 56,
-    height: 56,
-    borderRadius: 18,
-    overflow: "hidden",
-    alignItems: "center",
-    justifyContent: "center",
-    backgroundColor: "#F3F4FA",
-    borderWidth: 1,
-    borderColor: "#EEF0F7",
-    elevation: 1,
-    shadowColor: "#27346B",
-    shadowOffset: { width: 0, height: 2 },
-    shadowOpacity: 0.045,
-    shadowRadius: 4,
-  },
 
-  catTileCompact: {
-    width: 30,
-    height: 30,
-    borderRadius: 10,
-    overflow: "hidden",
-    alignItems: "center",
-    justifyContent: "center",
-    borderWidth: 1,
-    borderColor: "rgba(99,102,241,0.14)",
-  },
+catTile: {
+  width: 56,
+  height: 56,
+  borderRadius: 18,
+  overflow: "hidden",
+  alignItems: "center",
+  justifyContent: "center",
+  backgroundColor: "#F3F4FA",
+  borderWidth: 1,
+  borderColor: "#EEF0F7",
+  padding: 3,
+  elevation: 1,
+  shadowColor: "#27346B",
+  shadowOffset: { width: 0, height: 2 },
+  shadowOpacity: 0.045,
+  shadowRadius: 4,
+},
 
-  catImage: {
-    width: "100%",
-    height: "100%",
-  },
-  catImageCompact: {
-    width: "100%",
-    height: "100%",
-  },
+catTileCompact: {
+  width: 30,
+  height: 30,
+  borderRadius: 10,
+  overflow: "hidden",
+  alignItems: "center",
+  justifyContent: "center",
+  borderWidth: 1,
+  borderColor: "rgba(99,102,241,0.14)",
+  padding: 2,
+},
+
+catImage: {
+  width: "100%",
+  height: "100%",
+},
+
+catImageCompact: {
+  width: "100%",
+  height: "100%",
+},
 
   catFallbackIcon: {
     fontSize: 23,
@@ -7803,18 +9063,23 @@ const s = StyleSheet.create({
   /* banner */
   banner: {
     height: 190,
-    borderRadius: 23,
+    borderRadius: 25,
     overflow: "hidden",
     backgroundColor: "#F1F3FA",
     borderWidth: 1,
-    borderColor: "#EEF0F6",
+    borderColor: "#E8EBF3",
+    shadowColor: "#1F2450",
+    shadowOffset: { width: 0, height: 5 },
+    shadowOpacity: 0.07,
+    shadowRadius: 12,
+    elevation: 3,
   },
   cardImageWrap: {
-    borderRadius: 17,
+    borderRadius: 24,
     overflow: "hidden",
-    backgroundColor: "#F6F7FB",
+    backgroundColor: "#F5F6FA",
     borderWidth: 1,
-    borderColor: "#F0F1F6",
+    borderColor: "#E7EAF2",
   },
   cardImageCarousel: { width: "100%", height: "100%" },
   cardImage: { width: "100%", height: "100%" },
@@ -7915,7 +9180,7 @@ const s = StyleSheet.create({
     justifyContent: "center",
     elevation: 1,
   },
-  cardBody: { paddingTop: 8, paddingHorizontal: 3 },
+  cardBody: { paddingTop: 12, paddingHorizontal: 6 },
   cardTitle: {
     fontSize: 13,
     lineHeight: 18,
@@ -7948,11 +9213,11 @@ const s = StyleSheet.create({
   reviewCount: { fontSize: 10, color: C.inkMuted },
   newTag: { fontSize: 10.5, fontWeight: "700", color: C.brand },
   price: {
-    fontSize: 17,
-    lineHeight: 22,
+    fontSize: 17.5,
+    lineHeight: 23,
     fontWeight: "900",
     color: "#15182A",
-    letterSpacing: -0.35,
+    letterSpacing: -0.4,
   },
   originalPrice: {
     fontSize: 10,
@@ -7960,10 +9225,10 @@ const s = StyleSheet.create({
     textDecorationLine: "line-through",
   },
   addBtn: {
-    minWidth: 68,
-    height: 35,
-    paddingHorizontal: 10,
-    borderRadius: 11,
+    minWidth: 60,
+    height: 37,
+    paddingHorizontal: 12,
+    borderRadius: 13,
     overflow: "hidden",
     flexDirection: "row",
     alignItems: "center",
@@ -8813,7 +10078,7 @@ const s = StyleSheet.create({
   moreBtnText: { color: "#FFFFFF", fontSize: 14, fontWeight: "800" },
   topBtnWrap: {
     position: "absolute",
-    top: Platform.OS === "ios" ? 112 : 88 + 39 + 120,
+    top: Platform.OS === "ios" ? 112 : 88 + 39 + 69,
     alignSelf: "center",
     left: 0,
     right: 0,
@@ -8838,11 +10103,10 @@ const s = StyleSheet.create({
     justifyContent: "center",
     gap: 8,
     paddingLeft: 5,
-    paddingRight: 13,
+    // paddingRight: 12,
     borderRadius: 22,
-    backgroundColor: C.surface,
-    borderWidth: 1,
-    borderColor: "#E8E6FF",
+    // backgroundColor: C.surface,
+    // borderColor: "#E8E6FF",
     elevation: 7,
     shadowColor: "#3528A5",
     shadowOffset: { width: 0, height: 4 },
@@ -8853,14 +10117,15 @@ const s = StyleSheet.create({
     width: 30,
     height: 30,
     borderRadius: 15,
-    backgroundColor: C.brand,
+
     alignItems: "center",
     justifyContent: "center",
   },
   topBtnText: {
-    color: "#ffffff",
+    color: "#FFFFFF",
     fontSize: 13,
     fontWeight: "800",
+    letterSpacing: 0.15,
   },
 
   /* offline page + empty states */
@@ -9135,10 +10400,10 @@ const s = StyleSheet.create({
     fontWeight: "700",
   },
   floatingModalClose: {
-    width: 58,
-    height: 58,
+    width: 39,
+    height: 39,
     borderRadius: 29,
-    backgroundColor: "#17171D",
+    backgroundColor: "#fefeff",
     alignItems: "center",
     borderWidth: 0.5,
     borderColor: "rgba(255, 255, 255, 0.83)",
@@ -9254,12 +10519,12 @@ const s = StyleSheet.create({
     gap: 8,
   },
   profileHeaderBtn: {
-    width: 42,
-    height: 42,
+    width: 33,
+    height: 33,
     borderRadius: 21,
     alignItems: "center",
     justifyContent: "center",
-    backgroundColor: "rgba(255,255,255,0.16)",
+    backgroundColor: "rgb(255, 255, 255)",
     borderWidth: 1,
     borderColor: "rgba(255,255,255,0.24)",
     marginLeft: 8,

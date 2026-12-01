@@ -30,6 +30,7 @@ import Svg, {
   Rect,
 } from "react-native-svg";
 
+import AsyncStorage from "@react-native-async-storage/async-storage";
 import * as Clipboard from "expo-clipboard";
 import * as Haptics from "expo-haptics";
 
@@ -71,7 +72,7 @@ const SCRATCH_WIDTH = Math.min(
   430
 );
 
-const SCRATCH_HEIGHT = 220;
+const SCRATCH_HEIGHT = 228;
 
 const SCRATCH_BRUSH_SIZE = 42;
 
@@ -261,10 +262,14 @@ function CouponSkeleton() {
 function ScratchCard({
   coupon,
   onCopy,
+  onReveal,
+  initialRevealed = false,
   disabled = false,
 }: {
   coupon: Coupon;
   onCopy: (code: string) => void;
+  onReveal?: (code: string) => void;
+  initialRevealed?: boolean;
   disabled?: boolean;
 }) {
   const [points, setPoints] = useState<ScratchPoint[]>([]);
@@ -272,7 +277,7 @@ function ScratchCard({
     useState(0);
 
   const [revealed, setRevealed] =
-    useState(false);
+    useState(initialRevealed);
 
   const [copied, setCopied] =
     useState(false);
@@ -280,17 +285,47 @@ function ScratchCard({
   const [scratching, setScratching] =
     useState(false);
 
+  // If this coupon was already revealed in a previous session, render the
+  // reward content fully visible immediately (no reveal animation is needed).
   const revealScale = useRef(
-    new Animated.Value(0.85)
+    new Animated.Value(initialRevealed ? 1 : 0.85)
   ).current;
 
   const revealOpacity = useRef(
-    new Animated.Value(0)
+    new Animated.Value(initialRevealed ? 1 : 0)
   ).current;
 
   const shine = useRef(
     new Animated.Value(-1)
   ).current;
+
+  const scratchPulse = useRef(new Animated.Value(0)).current;
+  const handFloat = useRef(new Animated.Value(0)).current;
+
+  // Keep the reveal layer in sync with persisted reveal state. This prevents
+  // invisible reward text when initialRevealed becomes true after hydration.
+  useEffect(() => {
+    if (initialRevealed) {
+      revealScale.setValue(1);
+      revealOpacity.setValue(1);
+      setRevealed(true);
+    }
+  }, [initialRevealed, revealScale, revealOpacity]);
+
+
+  useEffect(() => {
+    if (revealed || unavailable) return;
+    const pulseLoop = Animated.loop(Animated.sequence([
+      Animated.timing(scratchPulse, { toValue: 1, duration: 850, useNativeDriver: true }),
+      Animated.timing(scratchPulse, { toValue: 0, duration: 850, useNativeDriver: true }),
+    ]));
+    const handLoop = Animated.loop(Animated.sequence([
+      Animated.timing(handFloat, { toValue: 1, duration: 650, useNativeDriver: true }),
+      Animated.timing(handFloat, { toValue: 0, duration: 650, useNativeDriver: true }),
+    ]));
+    pulseLoop.start(); handLoop.start();
+    return () => { pulseLoop.stop(); handLoop.stop(); };
+  }, [revealed, unavailable, scratchPulse, handFloat]);
 
   const scratchedCells = useRef(
     new Set<string>()
@@ -310,6 +345,7 @@ function ScratchCard({
 
     setRevealed(true);
     setScratchPercent(100);
+    onReveal?.(String(coupon.code || "").toUpperCase());
 
     await triggerHaptic("success");
 
@@ -338,6 +374,8 @@ function ScratchCard({
   }, [
     revealed,
     unavailable,
+    onReveal,
+    coupon.code,
     revealOpacity,
     revealScale,
     shine,
@@ -632,7 +670,7 @@ function ScratchCard({
             <Ionicons
               name={expired ? "time-outline" : "lock-closed-outline"}
               size={25}
-              color="#64748B"
+              color="#718096"
             />
           </View>
           <Text style={styles.expiredOverlayTitle}>
@@ -644,7 +682,7 @@ function ScratchCard({
               : "This reward is currently unavailable."}
           </Text>
           <View style={styles.expiredStatusPill}>
-            <Ionicons name="close-circle" size={13} color="#64748B" />
+            <Ionicons name="close-circle" size={13} color="#718096" />
             <Text style={styles.expiredStatusText}>NOT AVAILABLE</Text>
           </View>
         </View>
@@ -684,7 +722,7 @@ function ScratchCard({
           <Ionicons
             name={unavailable ? "close-circle" : "sparkles"}
             size={11}
-            color={unavailable ? "#64748B" : "#92400E"}
+            color={unavailable ? "#718096" : "#B56B1E"}
           />
 
           <Text
@@ -727,13 +765,11 @@ function ScratchCard({
             style={[
               styles.revealContent,
               {
-                opacity:
-                  revealOpacity,
+                // Once revealed, force the reward layer fully visible.
+                // This avoids invisible text caused by stale Animated values.
+                opacity: revealed ? 1 : revealOpacity,
                 transform: [
-                  {
-                    scale:
-                      revealScale,
-                  },
+                  { scale: revealed ? 1 : revealScale },
                 ],
               },
             ]}
@@ -847,7 +883,7 @@ function ScratchCard({
                 y="0"
                 width="100%"
                 height="100%"
-                fill="#312E81"
+                fill="#3821A5"
                 mask="url(#scratchMask)"
               />
 
@@ -858,7 +894,7 @@ function ScratchCard({
                 y="0"
                 width="100%"
                 height="100%"
-                fill="#FBBF24"
+                fill="#FFC46B"
                 opacity={0.25}
                 mask="url(#scratchMask)"
               />
@@ -870,15 +906,14 @@ function ScratchCard({
               style={styles.scratchOverlayContent}
               pointerEvents="none"
             >
-              <View
-                style={styles.scratchGiftCircle}
+              <Animated.View
+                style={[styles.scratchGiftCircle, {
+                  transform: [{ scale: scratchPulse.interpolate({ inputRange: [0, 1], outputRange: [1, 1.07] }) }],
+                  borderColor: scratchPulse.interpolate({ inputRange: [0, 1], outputRange: ["rgba(255,255,255,0.35)", "rgba(255,255,255,0.8)"] }),
+                }]}
               >
-                <Ionicons
-                  name="gift-outline"
-                  size={36}
-                  color="#FFFFFF"
-                />
-              </View>
+                <Ionicons name="gift-outline" size={34} color="#FFFFFF" />
+              </Animated.View>
 
               <Text
                 style={styles.scratchTitle}
@@ -893,10 +928,10 @@ function ScratchCard({
                 your exclusive reward
               </Text>
 
-              <View
-                style={
-                  styles.scratchFinger
-                }
+              <Animated.View
+                style={[styles.scratchFinger, {
+                  transform: [{ translateY: handFloat.interpolate({ inputRange: [0, 1], outputRange: [0, -3] }) }],
+                }]}
               >
                 <Ionicons
                   name="hand-left-outline"
@@ -913,7 +948,7 @@ function ScratchCard({
                     ? "Keep scratching..."
                     : "Swipe with your finger"}
                 </Text>
-              </View>
+              </Animated.View>
             </View>
           </View>
         ) : null}
@@ -993,7 +1028,7 @@ function ScratchCard({
               <Ionicons
                 name="shield-checkmark-outline"
                 size={14}
-                color="#4338CA"
+                color="#5B45D6"
               />
               <Text style={styles.oneTimeNoticeText}>
                 Your reward is unlocked and ready to use
@@ -1015,7 +1050,7 @@ function ScratchCard({
                 <Ionicons
                   name="pricetag-outline"
                   size={17}
-                  color="#4338CA"
+                  color="#5B45D6"
                 />
 
                 <Text
@@ -1069,7 +1104,7 @@ function ScratchCard({
               <Ionicons
                 name="lock-closed-outline"
                 size={16}
-                color="#64748B"
+                color="#718096"
               />
             </View>
 
@@ -1109,7 +1144,7 @@ function ScratchCard({
             <Ionicons
               name="cart-outline"
               size={15}
-              color="#64748B"
+              color="#718096"
             />
 
             <Text
@@ -1132,7 +1167,7 @@ function ScratchCard({
             <Ionicons
               name="calendar-outline"
               size={15}
-              color="#64748B"
+              color="#718096"
             />
 
             <Text
@@ -1158,7 +1193,7 @@ function ScratchCard({
             <Ionicons
               name="information-circle-outline"
               size={15}
-              color="#7C3AED"
+              color="#6654E8"
             />
 
             <Text
@@ -1222,7 +1257,7 @@ function ScratchCard({
             <Ionicons
               name="sparkles-outline"
               size={16}
-              color="#4338CA"
+              color="#5B45D6"
             />
 
             <Text
@@ -1254,6 +1289,19 @@ export default function CouponsScreen() {
 
   const [copiedCode, setCopiedCode] =
     useState<string | null>(null);
+
+  // Revealed coupons persist across visits and app restarts.
+  const [revealedCodes, setRevealedCodes] = useState<string[]>([]);
+  const [revealStorageReady, setRevealStorageReady] = useState(false);
+  const REVEALED_COUPONS_KEY = "odikart_revealed_coupon_codes_v1";
+  const markRevealed = useCallback((code: string) => {
+    const normalized = String(code || "").toUpperCase();
+    setRevealedCodes((current) => {
+      const next = current.includes(normalized) ? current : [...current, normalized];
+      AsyncStorage.setItem(REVEALED_COUPONS_KEY, JSON.stringify(next)).catch(() => {});
+      return next;
+    });
+  }, []);
 
   const [error, setError] =
     useState("");
@@ -1328,7 +1376,25 @@ export default function CouponsScreen() {
   ======================================================= */
 
   useEffect(() => {
-    loadCoupons();
+    let mounted = true;
+    const hydrateAndLoad = async () => {
+      try {
+        const stored = await AsyncStorage.getItem(REVEALED_COUPONS_KEY);
+        const parsed = stored ? JSON.parse(stored) : [];
+        if (mounted && Array.isArray(parsed)) {
+          setRevealedCodes(parsed.map((code: unknown) => String(code).toUpperCase()));
+        }
+      } catch {
+        // Keep rewards usable if local persistence is unavailable.
+      } finally {
+        if (mounted) {
+          setRevealStorageReady(true);
+          await loadCoupons();
+        }
+      }
+    };
+    hydrateAndLoad();
+    return () => { mounted = false; };
   }, [loadCoupons]);
 
   /* =======================================================
@@ -1433,7 +1499,7 @@ export default function CouponsScreen() {
             <Ionicons
               name="arrow-back"
               size={21}
-              color="#0F172A"
+              color="#172033"
             />
           </Pressable>
 
@@ -1461,7 +1527,7 @@ export default function CouponsScreen() {
             <Ionicons
               name="gift-outline"
               size={20}
-              color="#4338CA"
+              color="#5B45D6"
             />
           </View>
         </View>
@@ -1521,7 +1587,7 @@ export default function CouponsScreen() {
                 <Ionicons
                   name="sparkles"
                   size={11}
-                  color="#92400E"
+                  color="#B56B1E"
                 />
 
                 <Text
@@ -1664,7 +1730,7 @@ export default function CouponsScreen() {
                 <Ionicons
                   name="cloud-offline-outline"
                   size={22}
-                  color="#DC2626"
+                  color="#D9485F"
                 />
               </View>
 
@@ -1731,7 +1797,7 @@ export default function CouponsScreen() {
                 <Ionicons
                   name="gift-outline"
                   size={35}
-                  color="#64748B"
+                  color="#718096"
                 />
               </View>
 
@@ -1792,6 +1858,8 @@ export default function CouponsScreen() {
                   onCopy={
                     copyCoupon
                   }
+                  initialRevealed={revealedCodes.includes(String(coupon.code || "").toUpperCase())}
+                  onReveal={markRevealed}
                 />
               )
             )}
@@ -1818,6 +1886,8 @@ export default function CouponsScreen() {
                   coupon={coupon}
                   disabled
                   onCopy={copyCoupon}
+                  initialRevealed={revealedCodes.includes(String(coupon.code || "").toUpperCase())}
+                  onReveal={markRevealed}
                 />
               ))}
             </>
@@ -1842,7 +1912,7 @@ export default function CouponsScreen() {
                 <Ionicons
                   name="shield-checkmark-outline"
                   size={17}
-                  color="#16A34A"
+                  color="#6654E8"
                 />
               </View>
 
@@ -1906,7 +1976,7 @@ function Step({
         <Ionicons
           name={icon}
           size={17}
-          color="#4338CA"
+          color="#5B45D6"
         />
 
         <View
@@ -1948,18 +2018,18 @@ const styles = StyleSheet.create({
 
   safeArea: {
     flex: 1,
-    backgroundColor: "#F7F8FF",
+    backgroundColor: "#F6F7FB",
   },
 
   container: {
     flex: 1,
-    backgroundColor: "#F7F8FF",
+    backgroundColor: "#F6F7FB",
   },
 
   content: {
-    paddingHorizontal: 12,
-    paddingTop: 8,
-    paddingBottom: 35,
+    paddingHorizontal: 16,
+    paddingTop: 12,
+    paddingBottom: 36,
   },
 
   /* =======================================================
@@ -1967,22 +2037,22 @@ const styles = StyleSheet.create({
   ======================================================= */
 
   header: {
-    minHeight: 66,
-    paddingHorizontal: 16,
+    minHeight: 62,
+    paddingHorizontal: 18,
     flexDirection: "row",
     alignItems: "center",
-    backgroundColor: "#F7F8FF",
+    backgroundColor: "#F6F7FB",
   },
 
   backButton: {
-    width: 40,
-    height: 40,
-    borderRadius: 13,
+    width: 46,
+    height: 46,
+    borderRadius: 16,
     backgroundColor: "#FFFFFF",
     alignItems: "center",
     justifyContent: "center",
     borderWidth: 1,
-    borderColor: "#E7EBF2",
+    borderColor: "#E9E7F3",
   },
 
   headerTitleWrap: {
@@ -1991,23 +2061,23 @@ const styles = StyleSheet.create({
   },
 
   headerTitle: {
-    fontSize: 17,
+    fontSize: 19,
     fontWeight: "900",
-    color: "#0F172A",
+    color: "#172033",
   },
 
   headerSubtitle: {
     marginTop: 2,
-    fontSize: 10,
+    fontSize: 11,
     fontWeight: "500",
-    color: "#64748B",
+    color: "#718096",
   },
 
   headerRewardIcon: {
-    width: 40,
-    height: 40,
-    borderRadius: 13,
-    backgroundColor: "#EEF0FF",
+    width: 46,
+    height: 46,
+    borderRadius: 16,
+    backgroundColor: "#EFECFF",
     alignItems: "center",
     justifyContent: "center",
   },
@@ -2017,16 +2087,16 @@ const styles = StyleSheet.create({
   ======================================================= */
 
   hero: {
-    minHeight: 155,
-    borderRadius: 22,
-    padding: 17,
+    minHeight: 184,
+    borderRadius: 26,
+    padding: 18,
     overflow: "hidden",
-    backgroundColor: "#211B66",
+    backgroundColor: "#5144D7",
     flexDirection: "row",
     alignItems: "center",
     borderWidth: 1,
-    borderColor: "#4338CA",
-    shadowColor: "#312E81",
+    borderColor: "#887BEE",
+    shadowColor: "#3821A5",
     shadowOffset: { width: 0, height: 8 },
     shadowOpacity: 0.18,
     shadowRadius: 16,
@@ -2051,7 +2121,7 @@ const styles = StyleSheet.create({
     backgroundColor: "#FFFFFF",
     alignItems: "center",
     justifyContent: "center",
-    shadowColor: "#4338CA",
+    shadowColor: "#5B45D6",
     shadowOffset: {
       width: 0,
       height: 7,
@@ -2075,32 +2145,32 @@ const styles = StyleSheet.create({
     paddingHorizontal: 8,
     paddingVertical: 4,
     borderRadius: 20,
-    backgroundColor: "#FEF3C7",
+    backgroundColor: "#FFE9C7",
     flexDirection: "row",
     alignItems: "center",
     gap: 4,
   },
 
   heroSmallBadgeText: {
-    fontSize: 7,
+    fontSize: 8.5,
     fontWeight: "900",
-    color: "#92400E",
+    color: "#B56B1E",
     letterSpacing: 0.5,
   },
 
   heroTitle: {
     marginTop: 8,
-    fontSize: 20,
-    lineHeight: 24,
+    fontSize: 21,
+    lineHeight: 26,
     fontWeight: "900",
     color: "#FFFFFF",
   },
 
   heroSubtitle: {
     marginTop: 6,
-    fontSize: 9.5,
-    lineHeight: 14,
-    color: "#E0E7FF",
+    fontSize: 11,
+    lineHeight: 16,
+    color: "#E8DDF5",
   },
 
   /* =======================================================
@@ -2108,18 +2178,18 @@ const styles = StyleSheet.create({
   ======================================================= */
 
   stepsContainer: {
-    marginTop: 12,
-    padding: 14,
-    borderRadius: 18,
+    marginTop: 14,
+    padding: 16,
+    borderRadius: 22,
     backgroundColor: "#FFFFFF",
     borderWidth: 1,
-    borderColor: "#E8ECF3",
+    borderColor: "#E9E7F3",
   },
 
   stepsTitle: {
-    fontSize: 11.5,
-    fontWeight: "900",
-    color: "#0F172A",
+    fontSize: 13,
+    fontWeight: "800",
+    color: "#172033",
     marginBottom: 13,
   },
 
@@ -2134,10 +2204,10 @@ const styles = StyleSheet.create({
   },
 
   stepCircle: {
-    width: 43,
-    height: 43,
-    borderRadius: 15,
-    backgroundColor: "#EEF5FF",
+    width: 46,
+    height: 46,
+    borderRadius: 17,
+    backgroundColor: "#EFECFF",
     alignItems: "center",
     justifyContent: "center",
     position: "relative",
@@ -2150,7 +2220,7 @@ const styles = StyleSheet.create({
     width: 17,
     height: 17,
     borderRadius: 9,
-    backgroundColor: "#4338CA",
+    backgroundColor: "#5B4FE0",
     alignItems: "center",
     justifyContent: "center",
     borderWidth: 2,
@@ -2158,29 +2228,29 @@ const styles = StyleSheet.create({
   },
 
   stepNumberText: {
-    fontSize: 7,
+    fontSize: 8,
     fontWeight: "900",
     color: "#FFFFFF",
   },
 
   stepTitle: {
     marginTop: 7,
-    fontSize: 9.5,
-    fontWeight: "900",
-    color: "#0F172A",
+    fontSize: 11,
+    fontWeight: "800",
+    color: "#172033",
   },
 
   stepSubtitle: {
     marginTop: 2,
-    fontSize: 7.5,
-    color: "#64748B",
+    fontSize: 9,
+    color: "#718096",
     textAlign: "center",
   },
 
   stepConnector: {
     width: 24,
     height: 1,
-    backgroundColor: "#D9E2F0",
+    backgroundColor: "#D8DDF0",
     marginTop: 21,
   },
 
@@ -2189,8 +2259,8 @@ const styles = StyleSheet.create({
   ======================================================= */
 
   sectionHeader: {
-    marginTop: 20,
-    marginBottom: 10,
+    marginTop: 24,
+    marginBottom: 14,
     paddingHorizontal: 2,
     flexDirection: "row",
     alignItems: "center",
@@ -2198,15 +2268,15 @@ const styles = StyleSheet.create({
   },
 
   sectionTitle: {
-    fontSize: 14,
+    fontSize: 18,
     fontWeight: "900",
-    color: "#0F172A",
+    color: "#172033",
   },
 
   sectionSubtitle: {
     marginTop: 3,
-    fontSize: 8.5,
-    color: "#64748B",
+    fontSize: 10,
+    color: "#718096",
   },
 
   rewardCount: {
@@ -2214,7 +2284,7 @@ const styles = StyleSheet.create({
     height: 27,
     paddingHorizontal: 8,
     borderRadius: 9,
-    backgroundColor: "#EEF0FF",
+    backgroundColor: "#EFECFF",
     alignItems: "center",
     justifyContent: "center",
   },
@@ -2222,7 +2292,7 @@ const styles = StyleSheet.create({
   rewardCountText: {
     fontSize: 10,
     fontWeight: "900",
-    color: "#4338CA",
+    color: "#5B45D6",
   },
 
   /* =======================================================
@@ -2231,24 +2301,21 @@ const styles = StyleSheet.create({
 
   rewardCard: {
     marginBottom: 14,
-    borderRadius: 22,
+    borderRadius: 24,
     backgroundColor: "#FFFFFF",
     overflow: "hidden",
     borderWidth: 1,
-    borderColor: "#E4E8EF",
-    shadowColor: "#0F172A",
-    shadowOffset: {
-      width: 0,
-      height: 7,
-    },
-    shadowOpacity: 0.07,
-    shadowRadius: 16,
-    elevation: 3,
+    borderColor: "#E8EAF2",
+    shadowColor: "#101828",
+    shadowOffset: { width: 0, height: 4 },
+    shadowOpacity: 0.035,
+    shadowRadius: 10,
+    elevation: 1,
   },
 
   rewardHeader: {
-    minHeight: 67,
-    paddingHorizontal: 14,
+    minHeight: 66,
+    paddingHorizontal: 16,
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "space-between",
@@ -2264,43 +2331,43 @@ const styles = StyleSheet.create({
   },
 
   rewardBrandIcon: {
-    width: 39,
-    height: 39,
-    borderRadius: 13,
-    backgroundColor: "#4338CA",
+    width: 42,
+    height: 42,
+    borderRadius: 15,
+    backgroundColor: "#5547D9",
     alignItems: "center",
     justifyContent: "center",
   },
 
   rewardBrandTitle: {
     marginLeft: 9,
-    fontSize: 11,
+    fontSize: 12,
     fontWeight: "900",
-    color: "#0F172A",
+    color: "#172033",
   },
 
   rewardBrandSubtitle: {
     marginLeft: 9,
     marginTop: 2,
-    fontSize: 7.5,
-    color: "#64748B",
+    fontSize: 9,
+    color: "#8A94A6",
   },
 
   limitedBadge: {
     paddingHorizontal: 8,
     paddingVertical: 5,
-    borderRadius: 20,
-    backgroundColor: "#FEF3C7",
+    borderRadius: 10,
+    backgroundColor: "#FFF4DF",
     flexDirection: "row",
     alignItems: "center",
     gap: 4,
   },
 
   limitedBadgeText: {
-    fontSize: 7,
+    fontSize: 8.5,
     fontWeight: "900",
-    color: "#92400E",
-    letterSpacing: 0.4,
+    color: "#B36A19",
+    letterSpacing: 0.35,
   },
 
   /* =======================================================
@@ -2310,15 +2377,19 @@ const styles = StyleSheet.create({
   scratchWrapper: {
     alignSelf: "center",
     overflow: "hidden",
-    borderRadius: 18,
-    backgroundColor: "#F5F3FF",
+    borderRadius: 22,
+    backgroundColor: "#F0EDFF",
+    borderWidth: 1,
+    borderColor: "rgba(92,73,207,0.12)",
   },
 
   rewardReveal: {
     position: "absolute",
     left: 0,
     top: 0,
-    backgroundColor: "#F5F3FF",
+    zIndex: 2,
+    elevation: 2,
+    backgroundColor: "#F0EDFF",
     alignItems: "center",
     justifyContent: "center",
   },
@@ -2329,10 +2400,10 @@ const styles = StyleSheet.create({
   },
 
   winnerIcon: {
-    width: 50,
-    height: 50,
-    borderRadius: 18,
-    backgroundColor: "#FEF3C7",
+    width: 46,
+    height: 46,
+    borderRadius: 16,
+    backgroundColor: "#FFE9C7",
     alignItems: "center",
     justifyContent: "center",
   },
@@ -2341,30 +2412,30 @@ const styles = StyleSheet.create({
     marginTop: 7,
     fontSize: 10,
     fontWeight: "900",
-    color: "#4338CA",
+    color: "#5B45D6",
     letterSpacing: 0.7,
   },
 
   discountBig: {
     marginTop: 2,
-    fontSize: 38,
-    lineHeight: 43,
+    fontSize: 42,
+    lineHeight: 48,
     fontWeight: "900",
-    color: "#0F172A",
+    color: "#172033",
   },
 
   discountOff: {
     marginTop: -2,
     fontSize: 10,
     fontWeight: "900",
-    color: "#4338CA",
+    color: "#5B45D6",
     letterSpacing: 1.5,
   },
 
   rewardDescription: {
     marginTop: 6,
-    fontSize: 8.5,
-    color: "#64748B",
+    fontSize: 10,
+    color: "#718096",
     textAlign: "center",
   },
 
@@ -2379,30 +2450,36 @@ const styles = StyleSheet.create({
   },
 
   scratchGiftCircle: {
-    width: 60,
-    height: 60,
-    borderRadius: 22,
+    width: 64,
+    height: 64,
+    borderRadius: 23,
     backgroundColor: "rgba(255,255,255,0.16)",
-    borderWidth: 1,
-    borderColor:
-      "rgba(255,255,255,0.32)",
+    borderWidth: 1.5,
+    borderColor: "rgba(255,255,255,0.45)",
+    shadowColor: "#FFFFFF",
+    shadowOpacity: 0.2,
+    shadowRadius: 12,
+    elevation: 5,
     alignItems: "center",
     justifyContent: "center",
   },
 
   scratchTitle: {
-    marginTop: 9,
-    fontSize: 15,
+    marginTop: 12,
+    fontSize: 16,
     fontWeight: "900",
     color: "#FFFFFF",
-    letterSpacing: 1.3,
+    letterSpacing: 1.5,
+    textShadowColor: "rgba(20,10,70,0.25)",
+    textShadowOffset: { width: 0, height: 2 },
+    textShadowRadius: 5,
   },
 
   scratchSubtitle: {
     marginTop: 5,
     maxWidth: 230,
-    fontSize: 8.5,
-    lineHeight: 13,
+    fontSize: 10,
+    lineHeight: 15,
     color: "rgba(255,255,255,0.88)",
     textAlign: "center",
   },
@@ -2420,7 +2497,7 @@ const styles = StyleSheet.create({
   },
 
   scratchFingerText: {
-    fontSize: 7.5,
+    fontSize: 9,
     fontWeight: "800",
     color: "#FFFFFF",
   },
@@ -2455,7 +2532,7 @@ const styles = StyleSheet.create({
 
   progressText: {
     marginLeft: 7,
-    fontSize: 7,
+    fontSize: 8,
     fontWeight: "800",
     color: "#FFFFFF",
     minWidth: 70,
@@ -2469,14 +2546,14 @@ const styles = StyleSheet.create({
     paddingHorizontal: 8,
     paddingVertical: 5,
     borderRadius: 20,
-    backgroundColor: "#16A34A",
+    backgroundColor: "#5B4FE0",
     flexDirection: "row",
     alignItems: "center",
     gap: 4,
   },
 
   revealedBadgeText: {
-    fontSize: 7,
+    fontSize: 8,
     fontWeight: "900",
     color: "#FFFFFF",
     letterSpacing: 0.4,
@@ -2491,9 +2568,9 @@ const styles = StyleSheet.create({
     paddingHorizontal: 10,
     paddingVertical: 8,
     borderRadius: 11,
-    backgroundColor: "#F5F3FF",
+    backgroundColor: "#F3F1FF",
     borderWidth: 1,
-    borderColor: "#DBEAFE",
+    borderColor: "#CFE9D8",
     flexDirection: "row",
     alignItems: "center",
     marginBottom: 11,
@@ -2505,17 +2582,19 @@ const styles = StyleSheet.create({
     fontSize: 8.5,
     lineHeight: 12,
     fontWeight: "700",
-    color: "#3730A3",
+    color: "#185A3B",
   },
 
   couponDetails: {
-    padding: 14,
+    paddingHorizontal: 16,
+    paddingTop: 15,
+    paddingBottom: 16,
   },
 
   revealCodeLabel: {
-    fontSize: 7.5,
+    fontSize: 9,
     fontWeight: "900",
-    color: "#64748B",
+    color: "#718096",
     letterSpacing: 0.8,
     marginBottom: 7,
   },
@@ -2527,11 +2606,11 @@ const styles = StyleSheet.create({
 
   codeContainer: {
     flex: 1,
-    height: 43,
-    borderRadius: 12,
-    backgroundColor: "#F4F8FF",
+    height: 48,
+    borderRadius: 15,
+    backgroundColor: "#F2F0FF",
     borderWidth: 1,
-    borderColor: "#DCE9FF",
+    borderColor: "#D8D5F4",
     paddingHorizontal: 11,
     flexDirection: "row",
     alignItems: "center",
@@ -2539,18 +2618,18 @@ const styles = StyleSheet.create({
 
   codeText: {
     marginLeft: 8,
-    fontSize: 12,
+    fontSize: 14,
     fontWeight: "900",
     letterSpacing: 1,
-    color: "#0F172A",
+    color: "#172033",
   },
 
   copyButton: {
-    height: 43,
+    height: 48,
     marginLeft: 8,
-    paddingHorizontal: 14,
-    borderRadius: 12,
-    backgroundColor: "#4338CA",
+    paddingHorizontal: 16,
+    borderRadius: 14,
+    backgroundColor: "#5B4FE0",
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "center",
@@ -2558,7 +2637,7 @@ const styles = StyleSheet.create({
   },
 
   copyButtonText: {
-    fontSize: 9,
+    fontSize: 10,
     fontWeight: "900",
     color: "#FFFFFF",
   },
@@ -2575,9 +2654,9 @@ const styles = StyleSheet.create({
   hiddenCodeRow: {
     padding: 10,
     borderRadius: 12,
-    backgroundColor: "#F8FAFC",
+    backgroundColor: "#F6F7FB",
     borderWidth: 1,
-    borderColor: "#E8ECF2",
+    borderColor: "#E3E7EF",
     flexDirection: "row",
     alignItems: "center",
   },
@@ -2586,7 +2665,7 @@ const styles = StyleSheet.create({
     width: 35,
     height: 35,
     borderRadius: 11,
-    backgroundColor: "#E2E8F0",
+    backgroundColor: "#E4E8F0",
     alignItems: "center",
     justifyContent: "center",
   },
@@ -2599,13 +2678,13 @@ const styles = StyleSheet.create({
   hiddenCodeTitle: {
     fontSize: 9.5,
     fontWeight: "900",
-    color: "#334155",
+    color: "#3A5142",
   },
 
   hiddenCodeSubtitle: {
     marginTop: 2,
-    fontSize: 7.5,
-    color: "#64748B",
+    fontSize: 9,
+    color: "#718096",
   },
 
   /* =======================================================
@@ -2631,9 +2710,9 @@ const styles = StyleSheet.create({
   metaText: {
     flex: 1,
     marginLeft: 5,
-    fontSize: 7.8,
-    lineHeight: 11,
-    color: "#64748B",
+    fontSize: 9,
+    lineHeight: 13,
+    color: "#718096",
   },
 
   maxDiscountContainer: {
@@ -2641,16 +2720,16 @@ const styles = StyleSheet.create({
     paddingHorizontal: 9,
     paddingVertical: 8,
     borderRadius: 9,
-    backgroundColor: "#F5F3FF",
+    backgroundColor: "#F3F1FF",
     flexDirection: "row",
     alignItems: "center",
   },
 
   maxDiscountText: {
     marginLeft: 5,
-    fontSize: 7.5,
+    fontSize: 8.5,
     fontWeight: "700",
-    color: "#6D28D9",
+    color: "#1D774B",
   },
 
   /* =======================================================
@@ -2662,30 +2741,30 @@ const styles = StyleSheet.create({
   },
 
   applyButton: {
-    minHeight: 46,
-    paddingHorizontal: 13,
-    borderRadius: 13,
-    backgroundColor: "#4338CA",
+    minHeight: 50,
+    paddingHorizontal: 16,
+    borderRadius: 15,
+    backgroundColor: "#5B4FE0",
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "center",
-    gap: 7,
+    // gap: 7,
   },
 
   applyButtonText: {
     flex: 1,
     textAlign: "center",
-    fontSize: 9.5,
+    fontSize: 11,
     fontWeight: "900",
     color: "#FFFFFF",
   },
 
   scratchHint: {
     marginTop: 12,
-    minHeight: 41,
-    paddingHorizontal: 11,
+    minHeight: 43,
+    paddingHorizontal: 12,
     borderRadius: 12,
-    backgroundColor: "#F5F3FF",
+    backgroundColor: "#F3F1FF",
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "center",
@@ -2693,9 +2772,9 @@ const styles = StyleSheet.create({
   },
 
   scratchHintText: {
-    fontSize: 8.5,
+    fontSize: 10,
     fontWeight: "800",
-    color: "#4338CA",
+    color: "#5B45D6",
   },
 
   /* =======================================================
@@ -2703,11 +2782,11 @@ const styles = StyleSheet.create({
   ======================================================= */
 
   errorCard: {
-    padding: 13,
-    borderRadius: 16,
-    backgroundColor: "#FEF2F2",
+    padding: 14,
+    borderRadius: 18,
+    backgroundColor: "#FFF1EF",
     borderWidth: 1,
-    borderColor: "#FECACA",
+    borderColor: "#F2C8C3",
     flexDirection: "row",
   },
 
@@ -2715,7 +2794,7 @@ const styles = StyleSheet.create({
     width: 39,
     height: 39,
     borderRadius: 12,
-    backgroundColor: "#FEE2E2",
+    backgroundColor: "#FBE3E0",
     alignItems: "center",
     justifyContent: "center",
   },
@@ -2728,14 +2807,14 @@ const styles = StyleSheet.create({
   errorTitle: {
     fontSize: 10.5,
     fontWeight: "900",
-    color: "#991B1B",
+    color: "#A33B32",
   },
 
   errorText: {
     marginTop: 3,
     fontSize: 8,
     lineHeight: 12,
-    color: "#B91C1C",
+    color: "#B44A40",
   },
 
   retryButton: {
@@ -2749,7 +2828,7 @@ const styles = StyleSheet.create({
   retryText: {
     fontSize: 9,
     fontWeight: "800",
-    color: "#4338CA",
+    color: "#5B45D6",
   },
 
   /* =======================================================
@@ -2757,8 +2836,8 @@ const styles = StyleSheet.create({
   ======================================================= */
 
   emptyCard: {
-    padding: 28,
-    borderRadius: 18,
+    padding: 26,
+    borderRadius: 22,
     backgroundColor: "#FFFFFF",
     borderWidth: 1,
     borderColor: "#E5EAF1",
@@ -2769,16 +2848,16 @@ const styles = StyleSheet.create({
     width: 70,
     height: 70,
     borderRadius: 23,
-    backgroundColor: "#F1F5F9",
+    backgroundColor: "#E9EAF5",
     alignItems: "center",
     justifyContent: "center",
   },
 
   emptyTitle: {
     marginTop: 12,
-    fontSize: 14,
+    fontSize: 18,
     fontWeight: "900",
-    color: "#0F172A",
+    color: "#172033",
   },
 
   emptyText: {
@@ -2786,7 +2865,7 @@ const styles = StyleSheet.create({
     marginTop: 6,
     fontSize: 9,
     lineHeight: 14,
-    color: "#64748B",
+    color: "#718096",
     textAlign: "center",
   },
 
@@ -2795,14 +2874,14 @@ const styles = StyleSheet.create({
     minHeight: 38,
     paddingHorizontal: 15,
     borderRadius: 10,
-    backgroundColor: "#4338CA",
+    backgroundColor: "#5B4FE0",
     flexDirection: "row",
     alignItems: "center",
     gap: 6,
   },
 
   emptyButtonText: {
-    fontSize: 9,
+    fontSize: 10,
     fontWeight: "900",
     color: "#FFFFFF",
   },
@@ -2812,8 +2891,8 @@ const styles = StyleSheet.create({
   ======================================================= */
 
   rewardCardDisabled: {
-    backgroundColor: "#F8FAFC",
-    borderColor: "#E2E8F0",
+    backgroundColor: "#F6F7FB",
+    borderColor: "#E4E8F0",
     opacity: 0.92,
   },
 
@@ -2827,7 +2906,7 @@ const styles = StyleSheet.create({
     borderRadius: 18,
     backgroundColor: "rgba(241,245,249,0.96)",
     borderWidth: 1,
-    borderColor: "#E2E8F0",
+    borderColor: "#E4E8F0",
     alignItems: "center",
     justifyContent: "center",
     paddingHorizontal: 28,
@@ -2837,7 +2916,7 @@ const styles = StyleSheet.create({
     width: 52,
     height: 52,
     borderRadius: 18,
-    backgroundColor: "#E2E8F0",
+    backgroundColor: "#E4E8F0",
     alignItems: "center",
     justifyContent: "center",
   },
@@ -2846,14 +2925,14 @@ const styles = StyleSheet.create({
     marginTop: 10,
     fontSize: 16,
     fontWeight: "900",
-    color: "#334155",
+    color: "#3A5142",
   },
 
   expiredOverlayText: {
     marginTop: 5,
-    fontSize: 8.5,
-    lineHeight: 13,
-    color: "#64748B",
+    fontSize: 10,
+    lineHeight: 15,
+    color: "#718096",
     textAlign: "center",
   },
 
@@ -2862,21 +2941,21 @@ const styles = StyleSheet.create({
     paddingHorizontal: 10,
     paddingVertical: 6,
     borderRadius: 20,
-    backgroundColor: "#E2E8F0",
+    backgroundColor: "#E4E8F0",
     flexDirection: "row",
     alignItems: "center",
     gap: 5,
   },
 
   expiredStatusText: {
-    fontSize: 7,
+    fontSize: 8,
     fontWeight: "900",
-    color: "#64748B",
+    color: "#718096",
     letterSpacing: 0.5,
   },
 
   limitedBadgeTextDisabled: {
-    color: "#64748B",
+    color: "#718096",
   },
 
   expiredSectionHeader: {
@@ -2905,17 +2984,17 @@ const styles = StyleSheet.create({
     height: 26,
     paddingHorizontal: 8,
     borderRadius: 9,
-    backgroundColor: "#F1F5F9",
+    backgroundColor: "#E9EAF5",
     alignItems: "center",
     justifyContent: "center",
     borderWidth: 1,
-    borderColor: "#E2E8F0",
+    borderColor: "#E4E8F0",
   },
 
   expiredCountText: {
     fontSize: 9,
     fontWeight: "900",
-    color: "#64748B",
+    color: "#718096",
   },
 
   /* =======================================================
@@ -2924,11 +3003,11 @@ const styles = StyleSheet.create({
 
   footerHint: {
     marginTop: 2,
-    padding: 12,
-    borderRadius: 14,
-    backgroundColor: "#F0FDF4",
+    padding: 13,
+    borderRadius: 16,
+    backgroundColor: "#EEF0FF",
     borderWidth: 1,
-    borderColor: "#DCFCE7",
+    borderColor: "#DADCF0",
     flexDirection: "row",
     alignItems: "center",
   },
@@ -2937,7 +3016,7 @@ const styles = StyleSheet.create({
     width: 35,
     height: 35,
     borderRadius: 11,
-    backgroundColor: "#DCFCE7",
+    backgroundColor: "#DADCF0",
     alignItems: "center",
     justifyContent: "center",
   },
@@ -2950,14 +3029,14 @@ const styles = StyleSheet.create({
   footerTitle: {
     fontSize: 9,
     fontWeight: "900",
-    color: "#166534",
+    color: "#5B45D6",
   },
 
   footerText: {
     marginTop: 2,
-    fontSize: 7.5,
+    fontSize: 8.5,
     lineHeight: 11,
-    color: "#15803D",
+    color: "#6654E8",
   },
 
   bottomSpace: {
@@ -2972,34 +3051,34 @@ const styles = StyleSheet.create({
     flex: 1,
     paddingHorizontal: 12,
     paddingTop: 14,
-    backgroundColor: "#F7F8FF",
+    backgroundColor: "#F6F7FB",
   },
 
   skeletonHeader: {
     height: 48,
     borderRadius: 13,
-    backgroundColor: "#E2E8F0",
+    backgroundColor: "#E4E8F0",
     marginBottom: 12,
   },
 
   skeletonHero: {
-    height: 155,
-    borderRadius: 22,
-    backgroundColor: "#E2E8F0",
+    height: 168,
+    borderRadius: 24,
+    backgroundColor: "#E4E8F0",
     marginBottom: 12,
   },
 
   skeletonScratchCard: {
-    height: 370,
-    borderRadius: 22,
-    backgroundColor: "#E2E8F0",
+    height: 390,
+    borderRadius: 24,
+    backgroundColor: "#E4E8F0",
     marginBottom: 14,
     padding: 14,
   },
 
   skeletonScratchInner: {
-    height: 220,
-    borderRadius: 18,
+    height: 228,
+    borderRadius: 20,
     backgroundColor: "#CBD5E1",
   },
 

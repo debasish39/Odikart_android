@@ -30,9 +30,9 @@ import * as ImagePicker from "expo-image-picker";
 import { LinearGradient } from "expo-linear-gradient";
 import { router, useFocusEffect, useLocalSearchParams } from "expo-router";
 import { setStatusBarStyle, StatusBar } from "expo-status-bar";
+import { useVideoPlayer, VideoView } from "expo-video";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import Share from "react-native-share";
-import { VideoView, useVideoPlayer } from "expo-video";
 
 import {
   Gesture,
@@ -52,6 +52,7 @@ import Animated, {
 import api from "../../api/api";
 import { useAuth } from "../../context/AuthContext";
 import { colors } from "../../theme/colors";
+import { getHomeThemeColor, subscribeHomeTheme } from "../utils/homeTheme";
 
 const getProductCacheKey = (productId: string) =>
   `odikart:product-details:v1:${productId}`;
@@ -317,6 +318,23 @@ const getMongoId = (value: any): string => {
   return "";
 };
 
+const mixWithWhite = (hex: string, amount: number) => {
+  const value = hex.replace("#", "");
+  const channels = [0, 2, 4].map((start) =>
+    parseInt(value.slice(start, start + 2), 16),
+  );
+  return `#${channels
+    .map((channel) =>
+      Math.round(channel + (255 - channel) * amount)
+        .toString(16)
+        .padStart(2, "0"),
+    )
+    .join("")}`;
+};
+
+const getHomeThemeSoft = (amount = 0.9) =>
+  mixWithWhite(getHomeThemeColor(), amount);
+
 const formatPrice = (value: number) => {
   return `₹${Number(value || 0).toLocaleString("en-IN")}`;
 };
@@ -518,6 +536,10 @@ function ZoomableViewerPage({
 
   const pan = Gesture.Pan()
     .enabled(active)
+    // Reserve horizontal swipes for the gallery pager so the user can move
+    // to the next/previous image even while the current image is zoomed.
+    // This pan gesture only handles vertical movement of the zoomed image.
+    .activeOffsetY([-12, 12])
     .onUpdate((event) => {
       if (scale.value <= 1) return;
       const maxX = (SCREEN_WIDTH * (scale.value - 1)) / 2;
@@ -581,55 +603,47 @@ function ZoomableViewerPage({
 function FullScreenImageViewer({
   visible,
   images,
+  items,
   initialIndex,
   onClose,
 }: {
   visible: boolean;
   images: string[];
+  items?: Array<{ type: "image" | "video"; uri: string }>;
   initialIndex: number;
   onClose: () => void;
 }) {
   const insets = useSafeAreaInsets();
+  const viewerItems = items?.length ? items : images.map((uri) => ({ type: "image" as const, uri }));
   const [currentIndex, setCurrentIndex] = useState(initialIndex);
   const [isZoomed, setIsZoomed] = useState(false);
   const scrollRef = useRef<ScrollView | null>(null);
+  const thumbnailScrollRef = useRef<ScrollView | null>(null);
+
 
   useEffect(() => {
     if (!visible) return;
     setCurrentIndex(initialIndex);
     setIsZoomed(false);
     setTimeout(() => {
-      scrollRef.current?.scrollTo({
-        x: SCREEN_WIDTH * initialIndex,
-        animated: false,
-      });
+      scrollRef.current?.scrollTo({ x: SCREEN_WIDTH * initialIndex, animated: false });
     }, 50);
   }, [visible, initialIndex]);
 
-  if (!images.length) return null;
+
+  if (!viewerItems.length) return null;
 
   return (
-    <Modal
-      visible={visible}
-      animationType="fade"
-      statusBarTranslucent
-      onRequestClose={onClose}
-    >
-      {/* Android Modal content needs its own gesture-handler root. */}
+    <Modal visible={visible} animationType="fade" statusBarTranslucent onRequestClose={onClose}>
       <GestureHandlerRootView style={{ flex: 1 }}>
         <View style={styles.viewerContainer}>
           <View style={[styles.viewerHeader, { paddingTop: insets.top + 10 }]}>
             <Pressable style={styles.viewerIconButton} onPress={onClose}>
-              <Ionicons name="close" size={26} color="#fff" />
+              <Ionicons name="close" size={26} color="#222222" />
             </Pressable>
-
-            <Text style={styles.viewerCounter}>
-              {currentIndex + 1} / {images.length}
-            </Text>
-
+            <Text style={styles.viewerCounter}>{currentIndex + 1} / {viewerItems.length}</Text>
             <View style={styles.viewerTouchHint}>
-              <Ionicons name="hand-left-outline" size={17} color="#fff" />
-              <Text style={styles.viewerTouchHintText}>Pinch • Drag</Text>
+              <Text style={[styles.viewerTouchHintText, { color: "#222222" }]}></Text>
             </View>
           </View>
 
@@ -645,40 +659,57 @@ function FullScreenImageViewer({
             scrollEventThrottle={16}
             nestedScrollEnabled
             directionalLockEnabled
-            // Prevent the image pager from stealing drag gestures while zoomed.
-            scrollEnabled={!isZoomed}
+            scrollEnabled
             contentOffset={{ x: SCREEN_WIDTH * initialIndex, y: 0 }}
             onMomentumScrollEnd={(event) => {
-              const index = Math.max(
-                0,
-                Math.min(
-                  images.length - 1,
-                  Math.round(event.nativeEvent.contentOffset.x / SCREEN_WIDTH),
-                ),
-              );
+              const index = Math.max(0, Math.min(viewerItems.length - 1, Math.round(event.nativeEvent.contentOffset.x / SCREEN_WIDTH)));
               setCurrentIndex(index);
               setIsZoomed(false);
             }}
             style={styles.viewerScroll}
           >
-            {images.map((image, index) => (
-              <View
-                key={`${image}-${index}-${currentIndex}`}
-                style={styles.viewerPage}
-              >
-                <ZoomableViewerPage
-                  image={image}
-                  active={index === currentIndex}
-                  onZoomChange={setIsZoomed}
-                />
+            {viewerItems.map((item, index) => (
+              <View key={`${item.type}-${item.uri}-${index}`} style={[styles.viewerPage, { height: SCREEN_HEIGHT - insets.top - insets.bottom - 120 }]}>
+                {item.type === "image" ? (
+                  <ZoomableViewerPage image={item.uri} active={index === currentIndex} onZoomChange={setIsZoomed} />
+                ) : (
+                  <ProductCarouselVideo uri={item.uri} active={visible && index === currentIndex} />
+                )}
               </View>
             ))}
           </ScrollView>
 
-          <View
-            pointerEvents="none"
-            style={[styles.viewerFooter, { paddingBottom: insets.bottom + 18 }]}
-          ></View>
+          {viewerItems.length > 1 && (
+            <ScrollView
+              ref={thumbnailScrollRef}
+              horizontal
+              showsHorizontalScrollIndicator={false}
+              contentContainerStyle={styles.viewerThumbnailList}
+              style={[styles.viewerThumbnailBar, { paddingBottom: insets.bottom + 10 }]}
+            >
+              {viewerItems.map((item, index) => (
+                <Pressable
+                  key={`viewer-thumb-${item.type}-${index}`}
+                  onPress={() => {
+                    setCurrentIndex(index);
+                    setIsZoomed(false);
+                    scrollRef.current?.scrollTo({ x: SCREEN_WIDTH * index, animated: true });
+                  }}
+                  style={[styles.viewerThumbnail, currentIndex === index && styles.viewerThumbnailActive]}
+                >
+                  {item.type === "image" ? (
+                    <Image source={{ uri: item.uri }} style={styles.viewerThumbnailImage} resizeMode="contain" />
+                  ) : (
+                    <View style={[styles.viewerThumbnailImage, { backgroundColor: "#E9EAF0", alignItems: "center", justifyContent: "center" }]}>
+                      <Ionicons name="play-circle" size={22} color={getHomeThemeColor()} />
+                      <Text style={{ fontSize: 8, fontWeight: "700", color: "#222" }}>VIDEO</Text>
+                    </View>
+                  )}
+                </Pressable>
+              ))}
+            </ScrollView>
+          )}
+          <View pointerEvents="none" style={[styles.viewerFooter, { paddingBottom: insets.bottom + 18 }]} />
         </View>
       </GestureHandlerRootView>
     </Modal>
@@ -790,7 +821,7 @@ function ReviewModal({
                 <Ionicons
                   name="images-outline"
                   size={20}
-                  color={colors.primary}
+                  color={getHomeThemeColor()}
                 />
               </View>
               <View style={styles.mediaAddTextWrap}>
@@ -802,7 +833,7 @@ function ReviewModal({
               <Ionicons
                 name="add-circle-outline"
                 size={23}
-                color={colors.primary}
+                color={getHomeThemeColor()}
               />
             </Pressable>
           </View>
@@ -868,6 +899,28 @@ function ReviewModal({
   );
 }
 
+function ProductCarouselVideo({ uri, active }: { uri: string; active: boolean }) {
+  const player = useVideoPlayer(uri, (instance) => {
+    instance.loop = true;
+    instance.muted = true;
+  });
+  useEffect(() => {
+    if (active) player.play();
+    else player.pause();
+  }, [active, player]);
+  return (
+    <VideoView
+      player={player}
+      style={{ width: SCREEN_WIDTH, height: SCREEN_WIDTH * 1.02 }}
+      contentFit="contain"
+      nativeControls={false}
+      allowsFullscreen={false}
+      allowsPictureInPicture={false}
+    />
+  );
+}
+
+
 function ProductDetailsLoadingVideo() {
   const player = useVideoPlayer(
     require("../../../assets/images/odikart-product-carousel-loader.mp4"),
@@ -889,7 +942,6 @@ function ProductDetailsLoadingVideo() {
     </View>
   );
 }
-
 
 /* =========================================================
    PRODUCT DETAILS SKELETON
@@ -1134,6 +1186,9 @@ export default function ProductDetailsScreen() {
   const { id } = useLocalSearchParams<{ id: string }>();
 
   const insets = useSafeAreaInsets();
+  const [homeThemeColor, setHomeThemeColorState] =
+    useState(getHomeThemeColor());
+  useEffect(() => subscribeHomeTheme(setHomeThemeColorState), []);
 
   // This screen needs dark system icons. Restore the Home screen's white
   // system icons when this screen loses focus.
@@ -1195,6 +1250,7 @@ export default function ProductDetailsScreen() {
   const [similarProducts, setSimilarProducts] = useState<Product[]>([]);
   const [similarLoading, setSimilarLoading] = useState(false);
   const productLoadRequest = useRef(0);
+  const mainGalleryScrollRef = useRef<ScrollView | null>(null);
 
   const [loading, setLoading] = useState(!initialCachedProduct);
 
@@ -1718,15 +1774,28 @@ export default function ProductDetailsScreen() {
     return allImages;
   }, [product, selectedVariant, activeVariants]);
 
+  // Unified carousel: product images first, followed by product videos.
+  const carouselItems = useMemo(() => {
+    const videos = (product?.media?.videos || []).filter((video) => typeof video === "string" && video.trim());
+    return [
+      ...images.map((uri) => ({ type: "image" as const, uri })),
+      ...videos.map((uri) => ({ type: "video" as const, uri })),
+    ];
+  }, [images, product?.media?.videos]);
+
   useEffect(() => {
-    if (selectedImage >= images.length && images.length) {
+    if (selectedImage >= carouselItems.length && carouselItems.length) {
       setSelectedImage(0);
+      mainGalleryScrollRef.current?.scrollTo({ x: 0, animated: false });
     }
-  }, [images.length, selectedImage]);
+  }, [carouselItems.length, selectedImage]);
+
 
   /* =====================================================
      PRICE / STOCK
   ===================================================== */
+
+  const themeAccent = homeThemeColor;
 
   const price = Number(selectedVariant?.price || 0);
 
@@ -2630,11 +2699,7 @@ export default function ProductDetailsScreen() {
   return (
     <View style={styles.container}>
       {/* Dark system status-bar icons while Product Details is focused. */}
-      <StatusBar
-        style="dark"
-        translucent
-        backgroundColor="transparent"
-      />
+      <StatusBar style="dark" translucent backgroundColor="transparent" />
 
       {/* Compact sticky product bar appears after the gallery scrolls away. */}
       {showCompactNavbar && (
@@ -2698,7 +2763,7 @@ export default function ProductDetailsScreen() {
               }
             >
               {wishlistUpdating ? (
-                <ActivityIndicator size="small" color={colors.primary} />
+                <ActivityIndicator size="small" color={getHomeThemeColor()} />
               ) : (
                 <Ionicons
                   name={isWishlisted ? "heart" : "heart-outline"}
@@ -2785,7 +2850,10 @@ export default function ProductDetailsScreen() {
                   }
                 >
                   {wishlistUpdating ? (
-                    <ActivityIndicator size="small" color={colors.primary} />
+                    <ActivityIndicator
+                      size="small"
+                      color={getHomeThemeColor()}
+                    />
                   ) : (
                     <Ionicons
                       name={isWishlisted ? "heart" : "heart-outline"}
@@ -2796,67 +2864,55 @@ export default function ProductDetailsScreen() {
                 </Pressable>
               </View>
             </View>
-            {images.length > 0 ? (
+            {carouselItems.length > 0 ? (
               <ScrollView
+                ref={mainGalleryScrollRef}
                 horizontal
                 pagingEnabled
                 showsHorizontalScrollIndicator={false}
                 scrollEventThrottle={16}
-                contentOffset={{
-                  x: SCREEN_WIDTH * selectedImage,
-                  y: 0,
-                }}
+                contentOffset={{ x: SCREEN_WIDTH * selectedImage, y: 0 }}
                 onMomentumScrollEnd={(event) => {
-                  const index = Math.max(
-                    0,
-                    Math.min(
-                      images.length - 1,
-                      Math.round(
-                        event.nativeEvent.contentOffset.x / SCREEN_WIDTH,
-                      ),
-                    ),
-                  );
+                  const index = Math.max(0, Math.min(carouselItems.length - 1,
+                    Math.round(event.nativeEvent.contentOffset.x / SCREEN_WIDTH)));
                   setSelectedImage(index);
                 }}
                 style={styles.mainGalleryScroll}
               >
-                {images.map((image, index) => (
-                  <Pressable
-                    key={`${image}-${index}`}
-                    style={styles.mainImageContainer}
-                    onPress={() => {
-                      setSelectedImage(index);
-                      setViewerVisible(true);
-                    }}
-                    accessibilityRole="button"
-                    accessibilityLabel={`Open image ${index + 1} of ${images.length} to zoom`}
-                  >
-                    <Image
-                      source={{ uri: image }}
-                      style={styles.mainImage}
-                      resizeMode="cover"
-                    />
-                  </Pressable>
+                {carouselItems.map((item, index) => (
+                  <View key={`${item.type}-${item.uri}-${index}`} style={styles.mainImageContainer}>
+                    {item.type === "image" ? (
+                      <Pressable
+                        style={{ width: "100%", height: "100%" }}
+                        onPress={() => {
+                          setSelectedImage(index);
+                          setViewerVisible(true);
+                        }}
+                        accessibilityRole="button"
+                        accessibilityLabel={`Open image ${index + 1} to zoom`}
+                      >
+                        <Image source={{ uri: item.uri }} style={styles.mainImage} resizeMode="cover" />
+                      </Pressable>
+                    ) : (
+                      <ProductCarouselVideo uri={item.uri} active={selectedImage === index} />
+                    )}
+                  </View>
                 ))}
               </ScrollView>
             ) : (
               <View style={styles.mainImageContainer}>
                 <View style={styles.imagePlaceholder}>
-                  <Ionicons
-                    name="image-outline"
-                    size={52}
-                    color={colors.textMuted}
-                  />
-                  <Text style={styles.noImageText}>No image</Text>
+                  <Ionicons name="image-outline" size={52} color={colors.textMuted} />
+                  <Text style={styles.noImageText}>No media</Text>
                 </View>
               </View>
             )}
 
-            {images.length > 1 && (
+            {carouselItems.length > 1 && (
               <View style={styles.imageCountBadge}>
                 <Ionicons name="images-outline" size={14} color="#fff" />
                 <Text style={styles.imageCountText}>
-                  {selectedImage + 1}/{images.length}
+                  {selectedImage + 1}/{carouselItems.length}
                 </Text>
               </View>
             )}
@@ -2864,28 +2920,29 @@ export default function ProductDetailsScreen() {
 
           {/* THUMBNAILS */}
 
-          {images.length > 1 && (
+          {carouselItems.length > 1 && (
             <ScrollView
               horizontal
               showsHorizontalScrollIndicator={false}
               contentContainerStyle={styles.thumbnailList}
             >
-              {images.map((image, index) => (
+              {carouselItems.map((item, index) => (
                 <Pressable
-                  key={`${image}-${index}`}
-                  onPress={() => setSelectedImage(index)}
-                  style={[
-                    styles.thumbnail,
-                    selectedImage === index && styles.thumbnailActive,
-                  ]}
+                  key={`${item.type}-${item.uri}-${index}`}
+                  onPress={() => {
+                    setSelectedImage(index);
+                    mainGalleryScrollRef.current?.scrollTo({ x: SCREEN_WIDTH * index, animated: true });
+                  }}
+                  style={[styles.thumbnail, selectedImage === index && styles.thumbnailActive]}
                 >
-                  <Image
-                    source={{
-                      uri: image,
-                    }}
-                    style={styles.thumbnailImage}
-                    resizeMode="cover"
-                  />
+                  {item.type === "image" ? (
+                    <Image source={{ uri: item.uri }} style={styles.thumbnailImage} resizeMode="cover" />
+                  ) : (
+                    <View style={[styles.thumbnailImage, { backgroundColor: "#E9EAF0", alignItems: "center", justifyContent: "center" }]}>
+                      <Ionicons name="play-circle" size={24} color={getHomeThemeColor()} />
+                      <Text style={{ fontSize: 9, fontWeight: "700", color: colors.text }}>VIDEO</Text>
+                    </View>
+                  )}
                 </Pressable>
               ))}
             </ScrollView>
@@ -2947,14 +3004,14 @@ export default function ProductDetailsScreen() {
                     paddingHorizontal: 10,
                     paddingVertical: 6,
                     borderRadius: 20,
-                    backgroundColor: "#EEF2FF",
+                    backgroundColor: "#EFF6FF",
                     borderWidth: 1,
-                    borderColor: "#E0E7FF",
+                    borderColor: "#DBEAFE",
                   }}
                 >
                   <Text
                     style={{
-                      color: "#4338CA",
+                      color: "#1D4ED8",
                       fontSize: 11,
                       fontWeight: "700",
                     }}
@@ -2972,24 +3029,24 @@ export default function ProductDetailsScreen() {
                 marginTop: 12,
                 padding: 12,
                 borderRadius: 13,
-                backgroundColor: "#F5F3FF",
+                backgroundColor: "#EFF6FF",
                 borderWidth: 1,
-                borderColor: "#DDD6FE",
+                borderColor: "#DBEAFE",
                 flexDirection: "row",
                 alignItems: "center",
                 gap: 9,
               }}
             >
-              <Ionicons name="pricetag" size={19} color="#6D28D9" />
+              <Ionicons name="pricetag" size={19} color="#2563EB" />
               <View style={{ flex: 1 }}>
                 <Text
-                  style={{ color: "#5B21B6", fontSize: 13, fontWeight: "900" }}
+                  style={{ color: "#1D4ED8", fontSize: 13, fontWeight: "900" }}
                 >
                   {product.offer.label || "Special offer"}
                 </Text>
                 {!!product.offer.value && (
                   <Text
-                    style={{ color: "#6D28D9", fontSize: 11, marginTop: 2 }}
+                    style={{ color: "#2563EB", fontSize: 11, marginTop: 2 }}
                   >
                     {product.offer.discountType === "percentage"
                       ? `${product.offer.value}% additional offer`
@@ -3024,7 +3081,9 @@ export default function ProductDetailsScreen() {
           {/* PRICE */}
 
           <View style={styles.priceRow}>
-            <Text style={styles.price}>{formatPrice(price)}</Text>
+            <Text style={[styles.price, { color: homeThemeColor }]}>
+              {formatPrice(price)}
+            </Text>
 
             {originalPrice > price && (
               <Text style={styles.originalPrice}>
@@ -3100,13 +3159,21 @@ export default function ProductDetailsScreen() {
                       return (
                         <Pressable
                           key={value}
-                          style={[styles.option, active && styles.optionActive]}
+                          style={[
+                            styles.option,
+                            active && styles.optionActive,
+                            active && {
+                              borderColor: homeThemeColor,
+                              backgroundColor: getHomeThemeSoft(0.88),
+                            },
+                          ]}
                           onPress={() => handleSelectOption(key, value)}
                         >
                           <Text
                             style={[
                               styles.optionText,
                               active && styles.optionTextActive,
+                              active && { color: homeThemeColor },
                             ]}
                           >
                             {value}
@@ -3116,7 +3183,7 @@ export default function ProductDetailsScreen() {
                             <Ionicons
                               name="checkmark-circle"
                               size={17}
-                              color={colors.primary}
+                              color={getHomeThemeColor()}
                             />
                           )}
                         </Pressable>
@@ -3178,13 +3245,13 @@ export default function ProductDetailsScreen() {
                         borderColor: selected
                           ? "#4F46E5"
                           : colors.borderLight || "#E5E7EB",
-                        backgroundColor: selected ? "#EEF2FF" : "#FFFFFF",
+                        backgroundColor: selected ? "#EFF6FF" : "#FFFFFF",
                         opacity: soldOut ? 0.48 : 1,
                       }}
                     >
                       <Text
                         style={{
-                          color: selected ? "#3730A3" : colors.text,
+                          color: selected ? "#1D4ED8" : colors.text,
                           fontWeight: "800",
                           fontSize: 13,
                         }}
@@ -3236,7 +3303,13 @@ export default function ProductDetailsScreen() {
 
               <View style={styles.quantityControl}>
                 <Pressable
-                  style={styles.quantityButton}
+                  style={[
+                    styles.quantityButton,
+                    {
+                      borderColor: getHomeThemeColor(),
+                      backgroundColor: getHomeThemeSoft(0.94),
+                    },
+                  ]}
                   onPress={decreaseQuantity}
                 >
                   <Ionicons name="remove" size={19} color={colors.text} />
@@ -3245,7 +3318,13 @@ export default function ProductDetailsScreen() {
                 <Text style={styles.quantityValue}>{quantity}</Text>
 
                 <Pressable
-                  style={styles.quantityButton}
+                  style={[
+                    styles.quantityButton,
+                    {
+                      borderColor: getHomeThemeColor(),
+                      backgroundColor: getHomeThemeSoft(0.94),
+                    },
+                  ]}
                   onPress={increaseQuantity}
                 >
                   <Ionicons name="add" size={19} color={colors.text} />
@@ -3370,7 +3449,7 @@ export default function ProductDetailsScreen() {
                 <Ionicons
                   name="cube-outline"
                   size={22}
-                  color={colors.primary}
+                  color={getHomeThemeColor()}
                 />
               </View>
 
@@ -3394,7 +3473,7 @@ export default function ProductDetailsScreen() {
                   <Ionicons
                     name="refresh-outline"
                     size={22}
-                    color={colors.primary}
+                    color={getHomeThemeColor()}
                   />
                 </View>
 
@@ -3418,7 +3497,7 @@ export default function ProductDetailsScreen() {
                   <Ionicons
                     name="time-outline"
                     size={22}
-                    color={colors.primary}
+                    color={getHomeThemeColor()}
                   />
                 </View>
 
@@ -3439,7 +3518,7 @@ export default function ProductDetailsScreen() {
                     <Ionicons
                       name="wallet-outline"
                       size={22}
-                      color={colors.primary}
+                      color={getHomeThemeColor()}
                     />
                   </View>
                   <View style={styles.serviceContent}>
@@ -3457,7 +3536,7 @@ export default function ProductDetailsScreen() {
                   <Ionicons
                     name="location-outline"
                     size={22}
-                    color={colors.primary}
+                    color={getHomeThemeColor()}
                   />
                 </View>
                 <View style={styles.serviceContent}>
@@ -3475,41 +3554,6 @@ export default function ProductDetailsScreen() {
           {/* =================================================
               SELLER
           ================================================= */}
-
-          {product.seller && typeof product.seller === "object" && (
-            <View style={styles.sellerCard}>
-              <View style={styles.sellerAvatar}>
-                {product.seller.image ? (
-                  <Image
-                    source={{
-                      uri: product.seller.image,
-                    }}
-                    style={styles.sellerAvatarImage}
-                  />
-                ) : (
-                  <Ionicons
-                    name="storefront-outline"
-                    size={24}
-                    color={colors.primary}
-                  />
-                )}
-              </View>
-
-              <View style={styles.sellerInfo}>
-                <Text style={styles.sellerLabel}>Sold by</Text>
-
-                <Text style={styles.sellerName}>
-                  {getSellerDisplayName(product.seller)}
-                </Text>
-              </View>
-
-              <Ionicons
-                name="chevron-forward"
-                size={20}
-                color={colors.textMuted}
-              />
-            </View>
-          )}
 
           {/* =================================================
               REVIEWS
@@ -3532,7 +3576,7 @@ export default function ProductDetailsScreen() {
                 <Ionicons
                   name="create-outline"
                   size={17}
-                  color={colors.primary}
+                  color={getHomeThemeColor()}
                 />
 
                 <Text style={styles.writeReviewText}>Write Review</Text>
@@ -3735,7 +3779,7 @@ export default function ProductDetailsScreen() {
                         {likingReviewId === reviewId ? (
                           <ActivityIndicator
                             size="small"
-                            color={colors.primary}
+                            color={getHomeThemeColor()}
                           />
                         ) : (
                           <>
@@ -3756,7 +3800,7 @@ export default function ProductDetailsScreen() {
                                 review.likes.some(
                                   (id: any) => getMongoId(id) === currentUserId,
                                 )
-                                  ? colors.primary
+                                  ? getHomeThemeColor()
                                   : colors.textSecondary
                               }
                             />
@@ -3919,23 +3963,33 @@ export default function ProductDetailsScreen() {
             <Pressable
               accessibilityRole="button"
               accessibilityLabel="Decrease cart quantity"
-              style={styles.cartStepperAction}
+              style={[
+                styles.cartStepperAction,
+                { backgroundColor: getHomeThemeSoft(0.94) },
+              ]}
               disabled={cartUpdating}
               onPress={handleCartDecrement}
             >
-              <Ionicons name="remove" size={22} color={colors.primary} />
+              <Ionicons name="remove" size={22} color={getHomeThemeColor()} />
             </Pressable>
 
             {cartUpdating ? (
-              <ActivityIndicator size="small" color={colors.primary} />
+              <ActivityIndicator size="small" color={getHomeThemeColor()} />
             ) : (
-              <Text style={styles.cartStepperValue}>{cartQuantity}</Text>
+              <Text
+                style={[styles.cartStepperValue, { color: homeThemeColor }]}
+              >
+                {cartQuantity}
+              </Text>
             )}
 
             <Pressable
               accessibilityRole="button"
               accessibilityLabel="Increase cart quantity"
-              style={styles.cartStepperAction}
+              style={[
+                styles.cartStepperAction,
+                { backgroundColor: getHomeThemeSoft(0.94) },
+              ]}
               disabled={cartUpdating || isOutOfStock || cartQuantity >= stock}
               onPress={handleCartIncrement}
             >
@@ -3943,14 +3997,14 @@ export default function ProductDetailsScreen() {
                 name="add"
                 size={22}
                 color={
-                  cartQuantity >= stock ? colors.textMuted : colors.primary
+                  cartQuantity >= stock ? colors.textMuted : getHomeThemeColor()
                 }
               />
             </Pressable>
           </View>
         ) : (
           <Pressable
-            style={styles.cartButton}
+            style={[styles.cartButton, { borderColor: homeThemeColor }]}
             disabled={isOutOfStock || addingToCart}
             onPress={handleAddToCart}
           >
@@ -3959,15 +4013,19 @@ export default function ProductDetailsScreen() {
               style={[styles.purchaseShine, purchaseShineStyle]}
             />
             {addingToCart ? (
-              <ActivityIndicator color={colors.primary} />
+              <ActivityIndicator color={getHomeThemeColor()} />
             ) : (
               <>
                 <Ionicons
                   name="cart-outline"
                   size={22}
-                  color={colors.primary}
+                  color={getHomeThemeColor()}
                 />
-                <Text style={styles.cartButtonText}>Add to Cart</Text>
+                <Text
+                  style={[styles.cartButtonText, { color: homeThemeColor }]}
+                >
+                  Add to Cart
+                </Text>
               </>
             )}
           </Pressable>
@@ -3984,11 +4042,18 @@ export default function ProductDetailsScreen() {
             colors={
               isOutOfStock
                 ? ["#9CA3AF", "#6B7280", "#4B5563"]
-                : ["#2563EB", "#7C3AED", "#4F46E5"]
+                : [
+                    getHomeThemeColor(),
+                    getHomeThemeColor(),
+                    getHomeThemeColor(),
+                  ]
             }
             start={{ x: 0, y: 0.5 }}
             end={{ x: 1, y: 0.5 }}
-            style={styles.buyButtonGradient}
+            style={[
+              styles.buyButtonGradient,
+              { backgroundColor: homeThemeColor },
+            ]}
           >
             <Animated.View
               pointerEvents="none"
@@ -4019,6 +4084,7 @@ export default function ProductDetailsScreen() {
       <FullScreenImageViewer
         visible={viewerVisible}
         images={images}
+        items={carouselItems}
         initialIndex={selectedImage}
         onClose={() => setViewerVisible(false)}
       />
@@ -4074,7 +4140,7 @@ export default function ProductDetailsScreen() {
                 color={
                   designedAlert?.title.toLowerCase().includes("delete")
                     ? "#DC2626"
-                    : colors.primary
+                    : getHomeThemeColor()
                 }
               />
             </View>
@@ -4148,7 +4214,7 @@ const styles = StyleSheet.create({
     width: 58,
     height: 58,
     borderRadius: 20,
-    backgroundColor: colors.primarySoft || "#EEF0FF",
+    backgroundColor: getHomeThemeSoft(0.9),
     alignItems: "center",
     justifyContent: "center",
     marginBottom: 14,
@@ -4715,7 +4781,7 @@ const styles = StyleSheet.create({
     width: SCREEN_WIDTH,
     height: SCREEN_WIDTH * 1.02,
     position: "relative",
-    backgroundColor: "#111111",
+    backgroundColor: "#FFFFFF",
   },
 
   mainGalleryScroll: {
@@ -4725,7 +4791,7 @@ const styles = StyleSheet.create({
   mainImageContainer: {
     width: SCREEN_WIDTH,
     height: SCREEN_WIDTH * 1.02,
-    backgroundColor: "#111111",
+    backgroundColor: "#FFFFFF",
     alignItems: "center",
     justifyContent: "center",
     position: "relative",
@@ -5603,7 +5669,7 @@ const styles = StyleSheet.create({
 
   viewerContainer: {
     flex: 1,
-    backgroundColor: "#000",
+    backgroundColor: "#FFFFFF",
   },
 
   viewerHeader: {
@@ -5624,7 +5690,7 @@ const styles = StyleSheet.create({
     borderRadius: 21,
     alignItems: "center",
     justifyContent: "center",
-    backgroundColor: "rgba(255,255,255,0.15)",
+    backgroundColor: "rgba(20,20,20,0.06)",
   },
 
   viewerControls: {
@@ -5633,7 +5699,7 @@ const styles = StyleSheet.create({
   },
 
   viewerCounter: {
-    color: "#fff",
+    color: "#222222",
     fontSize: 14,
     fontWeight: "800",
   },
@@ -5645,6 +5711,7 @@ const styles = StyleSheet.create({
   viewerPage: {
     width: SCREEN_WIDTH,
     height: SCREEN_HEIGHT,
+    backgroundColor: "#FFFFFF",
     alignItems: "center",
     justifyContent: "center",
     overflow: "hidden",
@@ -5653,6 +5720,7 @@ const styles = StyleSheet.create({
   viewerImageWrapper: {
     width: SCREEN_WIDTH,
     height: SCREEN_HEIGHT * 0.75,
+    backgroundColor: "#FFFFFF",
     alignItems: "center",
     justifyContent: "center",
   },
@@ -5660,6 +5728,42 @@ const styles = StyleSheet.create({
   viewerImage: {
     width: "100%",
     height: "100%",
+  },
+
+  viewerThumbnailBar: {
+    flexGrow: 0,
+    maxHeight: 96,
+    backgroundColor: "#FFFFFF",
+  },
+
+  viewerThumbnailList: {
+    paddingHorizontal: 14,
+    paddingTop: 10,
+    gap: 9,
+    alignItems: "center",
+  },
+
+  viewerThumbnail: {
+    width: 66,
+    height: 66,
+    borderRadius: 12,
+    borderWidth: 1.5,
+    borderColor: "#E5E7EB",
+    backgroundColor: "#F8FAFC",
+    padding: 4,
+    overflow: "hidden",
+  },
+
+  viewerThumbnailActive: {
+    borderColor: colors.primary,
+    borderWidth: 2.5,
+    backgroundColor: "#EFF6FF",
+  },
+
+  viewerThumbnailImage: {
+    width: "100%",
+    height: "100%",
+    borderRadius: 8,
   },
 
   viewerFooter: {
@@ -5860,7 +5964,7 @@ const styles = StyleSheet.create({
     flexDirection: "row",
     alignItems: "center",
     gap: 5,
-    backgroundColor: "rgba(255,255,255,0.15)",
+    backgroundColor: "rgba(20,20,20,0.06)",
   },
 
   viewerTouchHintText: {

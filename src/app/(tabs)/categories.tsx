@@ -1,6 +1,7 @@
 import { Ionicons } from "@expo/vector-icons";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { useFocusEffect, useLocalSearchParams, useRouter } from "expo-router";
+import { VideoView, useVideoPlayer } from "expo-video";
 import React, { useCallback, useMemo, useRef, useState } from "react";
 import {
   Animated,
@@ -8,7 +9,6 @@ import {
   FlatList,
   Image,
   Pressable,
-  Platform,
   RefreshControl,
   ScrollView,
   StyleSheet,
@@ -18,8 +18,8 @@ import {
   View,
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
-import { VideoView, useVideoPlayer } from "expo-video";
 import notFoundImage from "../../../assets/images/search.webp";
+import api from "../../api/api";
 import { getToken } from "../../api/authStorage";
 import {
   addToCart,
@@ -28,7 +28,6 @@ import {
   increaseCartItem,
 } from "../../api/cart";
 import { getCategories } from "../../api/categories";
-import api from "../../api/api";
 import { getProducts } from "../../api/products";
 import {
   addToWishlist,
@@ -36,6 +35,7 @@ import {
   getWishlistProductIds,
   removeFromWishlist,
 } from "../../api/wishlist";
+import FloatingViewCart from "../../components/FloatingViewCart";
 
 type Category = {
   _id?: string;
@@ -88,7 +88,9 @@ type CacheData = {
   products: Product[];
 };
 
-const CACHE_KEY = "@odikart/category-products-layout-v2";
+const CACHE_KEY = "@odikart/category-products-layout-v3";
+const BRAND_LOGO_CACHE_KEY = "@odikart/category-brand-logos-v1";
+const SUBCATEGORY_CACHE_PREFIX = "@odikart/category-subcategories-v1:";
 
 const COLORS = {
   ink: "#182238",
@@ -147,8 +149,17 @@ function findImage(value: any, depth = 0): string {
 
   if (typeof value === "string") {
     const url = value.trim();
-    // Only render actual remote/local image URLs. Relative paths need the API base URL.
-    return /^(https?:\/\/|file:\/\/|content:\/\/)/i.test(url) ? url : "";
+    if (!url) return "";
+    if (/^(https?:\/\/|file:\/\/|content:\/\/)/i.test(url)) return url;
+    // The API may return image paths instead of absolute URLs.
+    const base = String((api as any)?.defaults?.baseURL || "").trim();
+    if (!base) return "";
+    const cleanBase = base.replace(/\/+$/, "");
+    if (url.startsWith("/")) {
+      const origin = cleanBase.match(/^(https?:\/\/[^/]+)/i)?.[1] || cleanBase;
+      return `${origin}${url}`;
+    }
+    return `${cleanBase}/${url.replace(/^\/+/, "")}`;
   }
 
   if (Array.isArray(value)) {
@@ -230,16 +241,23 @@ function getCategoryImage(category: Category): string {
 function getSubCategoryImage(subCategory: SubCategory): string {
   return findImage({
     image: subCategory.image,
+    images: subCategory.images,
     imageUrl: subCategory.imageUrl,
     image_url: subCategory.image_url,
     thumbnail: subCategory.thumbnail,
+    thumbnailUrl: subCategory.thumbnailUrl,
+    thumb: subCategory.thumb,
+    photo: subCategory.photo,
+    picture: subCategory.picture,
+    banner: subCategory.banner,
     subCategoryImage: subCategory.subCategoryImage,
     subcategoryImage: subCategory.subcategoryImage,
+    subcategoryImageUrl: subCategory.subcategoryImageUrl,
+    subcategory_image: subCategory.subcategory_image,
     categoryImage: subCategory.categoryImage,
     icon: subCategory.icon,
   });
 }
-
 
 const SUBCATEGORY_COLORS = [
   { background: "#E8F1FF", icon: "#3973C9" },
@@ -283,7 +301,6 @@ function SubCategoryThumb({
     </View>
   );
 }
-
 
 function getProductName(product: Product) {
   return String(product.name || product.title || "Product");
@@ -426,7 +443,10 @@ function belongsToCategory(product: Product, category: Category): boolean {
   );
 }
 
-function belongsToSubCategory(product: Product, subCategory: SubCategory): boolean {
+function belongsToSubCategory(
+  product: Product,
+  subCategory: SubCategory,
+): boolean {
   const subCategoryId = getId(subCategory).trim().toLowerCase();
   const subCategoryName = getName(subCategory).trim().toLowerCase();
   const tokens = new Set<string>();
@@ -446,6 +466,80 @@ function belongsToSubCategory(product: Product, subCategory: SubCategory): boole
   return (
     (!!subCategoryId && tokens.has(subCategoryId)) ||
     (!!subCategoryName && tokens.has(subCategoryName))
+  );
+}
+
+function getBrandName(product: Product): string {
+  const candidates = [
+    product.brand,
+    product.brandName,
+    product.brand_name,
+    product.manufacturer,
+    product.manufacturerName,
+    product.brand?.name,
+    product.brand?.title,
+    product.brand?.brandName,
+    product.brand?.label,
+  ];
+  for (const value of candidates) {
+    if (typeof value === "string" && value.trim()) return value.trim();
+    if (typeof value === "number") return String(value);
+  }
+  return "";
+}
+
+function getBrandImage(product: Product): string {
+  const brand = product.brand;
+  return findImage({
+    brandImage: product.brandImage,
+    brandImageUrl: product.brandImageUrl,
+    brand_image: product.brand_image,
+    brandLogo: product.brandLogo,
+    brandLogoUrl: product.brandLogoUrl,
+    brand_logo: product.brand_logo,
+    brand_logo_url: product.brand_logo_url,
+    logo: brand && typeof brand === "object" ? brand.logo : undefined,
+    logoUrl: brand && typeof brand === "object" ? brand.logoUrl : undefined,
+    logoURL: brand && typeof brand === "object" ? brand.logoURL : undefined,
+    image: brand && typeof brand === "object" ? brand.image : undefined,
+    imageUrl: brand && typeof brand === "object" ? brand.imageUrl : undefined,
+    imageURL: brand && typeof brand === "object" ? brand.imageURL : undefined,
+    thumbnail: brand && typeof brand === "object" ? brand.thumbnail : undefined,
+    thumbnailUrl:
+      brand && typeof brand === "object" ? brand.thumbnailUrl : undefined,
+    avatar: brand && typeof brand === "object" ? brand.avatar : undefined,
+    brandImage:
+      brand && typeof brand === "object" ? brand.brandImage : undefined,
+    brandLogo: brand && typeof brand === "object" ? brand.brandLogo : undefined,
+    brandLogoUrl:
+      brand && typeof brand === "object" ? brand.brandLogoUrl : undefined,
+  });
+}
+
+function BrandLogo({
+  uri,
+  name,
+  accent,
+}: {
+  uri: string;
+  name: string;
+  accent: string;
+}) {
+  const [failed, setFailed] = useState(false);
+  if (!uri || failed) {
+    return (
+      <Text style={[styles.brandInitials, { color: accent }]}>
+        {name === "All Brands" ? "ALL" : name.slice(0, 2).toUpperCase()}
+      </Text>
+    );
+  }
+  return (
+    <Image
+      source={{ uri }}
+      style={styles.brandLogoImage}
+      resizeMode="contain"
+      onError={() => setFailed(true)}
+    />
   );
 }
 
@@ -571,6 +665,7 @@ function ProductCard({
   onDecrease,
   quantity,
   wishBusy,
+  accentColor,
 }: {
   product: Product;
   onPress: () => void;
@@ -581,6 +676,7 @@ function ProductCard({
   onDecrease: () => void;
   quantity: number;
   wishBusy: boolean;
+  accentColor: string;
 }) {
   const price = getSellingPrice(product);
   const mrp = getMrp(product);
@@ -676,9 +772,17 @@ function ProductCard({
             ) : null}
           </View>
           {quantity > 0 ? (
-            <View style={styles.priceQuantityStepper}>
+            <View
+              style={[
+                styles.priceQuantityStepper,
+                { backgroundColor: accentColor },
+              ]}
+            >
               <Pressable
-                style={styles.priceStepperAction}
+                style={[
+                  styles.priceStepperAction,
+                  { backgroundColor: `${accentColor}30` },
+                ]}
                 onPress={onDecrease}
                 hitSlop={5}
                 accessibilityLabel="Decrease quantity"
@@ -687,7 +791,10 @@ function ProductCard({
               </Pressable>
               <Text style={styles.priceQuantityText}>{quantity}</Text>
               <Pressable
-                style={styles.priceStepperAction}
+                style={[
+                  styles.priceStepperAction,
+                  { backgroundColor: `${accentColor}30` },
+                ]}
                 onPress={onIncrease}
                 hitSlop={5}
                 accessibilityLabel="Increase quantity"
@@ -697,7 +804,11 @@ function ProductCard({
             </View>
           ) : (
             <Pressable
-              style={[styles.priceAddButton, !inStock && styles.disabledButton]}
+              style={[
+                styles.priceAddButton,
+                { backgroundColor: accentColor, shadowColor: accentColor },
+                !inStock && styles.disabledButton,
+              ]}
               onPress={onAdd}
               disabled={!inStock}
               accessibilityLabel="Add to cart"
@@ -800,12 +911,18 @@ export default function CategoriesScreen() {
     useState("All Products");
   const [subCategories, setSubCategories] = useState<SubCategory[]>([]);
   const [selectedSubCategoryId, setSelectedSubCategoryId] = useState("");
+  const [selectedBrand, setSelectedBrand] = useState("");
+  const [brandLogoLookup, setBrandLogoLookup] = useState<
+    Record<string, string>
+  >({});
   const [subCategoriesLoading, setSubCategoriesLoading] = useState(false);
   const [searchVisible, setSearchVisible] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [cartCount, setCartCount] = useState(0);
+  const [cartPreviewImages, setCartPreviewImages] = useState<string[]>([]);
+  const reduceMotion = false;
   const [cartQuantities, setCartQuantities] = useState<Record<string, number>>(
     {},
   );
@@ -816,13 +933,108 @@ export default function CategoriesScreen() {
   const initializedRef = useRef(false);
   const hasLoadedDataRef = useRef(false);
 
+  // Fetch brand logos from the Brand collection using the same API logic as HomeScreen.
+  React.useEffect(() => {
+    let isMounted = true;
+    const normalizeBrandKey = (value: unknown) =>
+      String(value || "")
+        .toLowerCase()
+        .replace(/[’']/g, "")
+        .replace(/[^a-z0-9]+/g, " ")
+        .trim();
+    const extractLogo = (brand: any): string => {
+      const candidate =
+        brand?.logo?.secure_url ||
+        brand?.logo?.url ||
+        brand?.logo ||
+        brand?.logoImage?.secure_url ||
+        brand?.logoImage?.url ||
+        brand?.logoImage ||
+        brand?.brandImage?.secure_url ||
+        brand?.brandImage?.url ||
+        brand?.brandImage ||
+        brand?.logoUrl ||
+        brand?.image?.secure_url ||
+        brand?.image?.url ||
+        brand?.image;
+      return typeof candidate === "string" && /^https?:\/\//i.test(candidate)
+        ? candidate.trim()
+        : "";
+    };
+    const loadBrandLogos = async () => {
+      // Render cached logos first; refresh the Brand API afterward.
+      try {
+        const cachedLogos = await AsyncStorage.getItem(BRAND_LOGO_CACHE_KEY);
+        if (isMounted && cachedLogos)
+          setBrandLogoLookup(JSON.parse(cachedLogos));
+      } catch (cacheError) {
+        console.log("BRAND LOGO CACHE READ ERROR:", cacheError);
+      }
+      try {
+        const response = await api.get("/brand/");
+        const payload = response?.data;
+        const findBrandArray = (value: any, depth = 0): any[] | null => {
+          if (Array.isArray(value)) return value;
+          if (!value || typeof value !== "object" || depth > 4) return null;
+          const preferredKeys = ["brands", "data", "results", "items"];
+          for (const key of preferredKeys) {
+            if (value[key] !== undefined) {
+              const found = findBrandArray(value[key], depth + 1);
+              if (found) return found;
+            }
+          }
+          return null;
+        };
+        const list = findBrandArray(payload);
+        if (!list) {
+          console.warn("Brand API returned an unrecognized response shape.");
+          return;
+        }
+        const lookup: Record<string, string> = {};
+        list.forEach((brand: any) => {
+          if (brand?.isActive === false || brand?.active === false) return;
+          const brandName = brand?.name || brand?.brandName || brand?.title;
+          const key = normalizeBrandKey(brandName);
+          const logo = extractLogo(brand);
+          if (key && logo) {
+            lookup[key] = logo;
+            const compactKey = key.replace(/\s+/g, "");
+            if (compactKey) lookup[compactKey] = logo;
+          }
+        });
+        if (isMounted) setBrandLogoLookup(lookup);
+        AsyncStorage.setItem(
+          BRAND_LOGO_CACHE_KEY,
+          JSON.stringify(lookup),
+        ).catch((e) => console.log("BRAND LOGO CACHE WRITE ERROR:", e));
+      } catch (error) {
+        console.warn(
+          "Unable to load brand logos from API; using available fallback logos.",
+          error,
+        );
+      }
+    };
+    void loadBrandLogos();
+    return () => {
+      isMounted = false;
+    };
+  }, []);
+
   const syncCart = useCallback(async () => {
     const response: any = await getCart();
-    const items = Array.isArray(response)
-      ? response
-      : response?.items || response?.cartItems || response?.data?.items || [];
+    // Cart API may return an array, { items }, or { cart: { items } }.
+    const payload = response?.data ?? response;
+    const items = Array.isArray(payload)
+      ? payload
+      : payload?.cart?.items ||
+        payload?.items ||
+        payload?.cartItems ||
+        payload?.data?.cart?.items ||
+        payload?.data?.items ||
+        [];
     const quantities: Record<string, number> = {};
     let count = 0;
+    const previews: string[] = [];
     items.forEach((item: any) => {
       const id = String(
         item.productId || item.product?._id || item.product?.id || "",
@@ -830,9 +1042,18 @@ export default function CategoriesScreen() {
       const quantity = Math.max(0, Number(item.quantity) || 0);
       if (id) quantities[id] = quantity;
       count += quantity;
+      const image = item.image || item.product?.image || item.product?.imageUrl;
+      if (
+        typeof image === "string" &&
+        image.trim() &&
+        !previews.includes(image)
+      ) {
+        previews.push(image.trim());
+      }
     });
     setCartQuantities(quantities);
     setCartCount(count);
+    setCartPreviewImages(previews.slice(0, 3));
   }, []);
 
   const syncWishlist = useCallback(async () => {
@@ -843,26 +1064,54 @@ export default function CategoriesScreen() {
     }
   }, []);
 
-  const runCartAction = useCallback(
-    async (action: () => Promise<any>) => {
-      if (cartBusy.current) return;
-      cartBusy.current = true;
-      try {
-        await action();
-        await syncCart();
-      } catch (e: any) {
-        console.log("CART ACTION ERROR:", e?.response?.data || e?.message || e);
-        const message =
-          e?.response?.data?.message ||
-          e?.message ||
-          "Couldn't update cart. Please sign in and try again.";
-        showToast(message);
-      } finally {
-        cartBusy.current = false;
-      }
+  // Per-product queues let different products update independently without a
+  // screen-wide cart lock. UI state is updated optimistically before requests.
+  const cartActionQueues = useRef<Record<string, Promise<void>>>({});
+
+  const enqueueCartAction = useCallback(
+    (productId: string, action: () => Promise<any>) => {
+      const previous = cartActionQueues.current[productId] || Promise.resolve();
+      const next = previous
+        .catch(() => undefined)
+        .then(action)
+        .catch((e: any) => {
+          console.log("CART ACTION ERROR:", e?.response?.data || e?.message || e);
+          showToast(
+            e?.response?.data?.message ||
+              e?.message ||
+              "Couldn't update cart. Syncing your cart...",
+          );
+          void syncCart();
+        })
+        .finally(() => {
+          if (cartActionQueues.current[productId] === next) {
+            delete cartActionQueues.current[productId];
+          }
+        });
+      cartActionQueues.current[productId] = next;
     },
     [syncCart],
   );
+
+  const applyOptimisticCartDelta = useCallback(
+    (productId: string, delta: number, image?: string) => {
+      setCartQuantities((current) => {
+        const nextQuantity = Math.max(0, (current[productId] || 0) + delta);
+        const next = { ...current };
+        if (nextQuantity > 0) next[productId] = nextQuantity;
+        else delete next[productId];
+        return next;
+      });
+      setCartCount((current) => Math.max(0, current + delta));
+      if (delta > 0 && image) {
+        setCartPreviewImages((current) =>
+          current.includes(image) ? current : [image, ...current].slice(0, 3),
+        );
+      }
+    },
+    [],
+  );
+
   const hasAuthToken = useCallback(async () => {
     try {
       const token = await getToken();
@@ -896,17 +1145,19 @@ export default function CategoriesScreen() {
       if (!(await requireLogin())) return;
       const id = String(product._id || product.id || "");
       if (!id) return;
-      const variant = product.variants?.[0];
-      runCartAction(() =>
+      const variantSku = product.variants?.[0]?.sku || "";
+      const image = getProductImage(product);
+      applyOptimisticCartDelta(id, 1, image);
+      enqueueCartAction(id, () =>
         addToCart({
           productId: id,
-          variantSku: variant?.sku || "",
+          variantSku,
           quantity: 1,
-          image: getProductImage(product),
+          image,
         }),
       );
     },
-    [runCartAction, requireLogin],
+    [requireLogin, applyOptimisticCartDelta, enqueueCartAction],
   );
 
   const changeCartQuantity = useCallback(
@@ -915,46 +1166,53 @@ export default function CategoriesScreen() {
       const id = String(product._id || product.id || "");
       if (!id) return;
       const variantSku = product.variants?.[0]?.sku || "";
-      if (direction === "increase")
-        runCartAction(() => increaseCartItem({ productId: id, variantSku }));
-      else runCartAction(() => decreaseCartItem({ productId: id, variantSku }));
+      const delta = direction === "increase" ? 1 : -1;
+      applyOptimisticCartDelta(id, delta, getProductImage(product));
+      enqueueCartAction(id, () =>
+        direction === "increase"
+          ? increaseCartItem({ productId: id, variantSku })
+          : decreaseCartItem({ productId: id, variantSku }),
+      );
     },
-    [runCartAction, requireLogin],
+    [requireLogin, applyOptimisticCartDelta, enqueueCartAction],
   );
 
+  const wishlistQueues = useRef<Record<string, Promise<void>>>({});
   const handleWishlist = useCallback(
     async (product: Product) => {
       if (!(await requireLogin())) return;
       const id = String(product._id || product.id || "");
-      if (!id || wishBusyId) return;
-      setWishBusyId(id);
-      try {
-        if (wishlistIds.includes(id)) {
-          await removeFromWishlist(id);
-          setWishlistIds((current) => current.filter((value) => value !== id));
-        } else {
-          await addToWishlist(id);
-          setWishlistIds((current) =>
-            current.includes(id) ? current : [...current, id],
+      if (!id) return;
+
+      const currentlyWished = wishlistIds.includes(id);
+      const shouldAdd = !currentlyWished;
+      // Update the heart immediately; network work is queued per product.
+      setWishlistIds((current) =>
+        shouldAdd
+          ? current.includes(id) ? current : [...current, id]
+          : current.filter((value) => value !== id),
+      );
+
+      const previous = wishlistQueues.current[id] || Promise.resolve();
+      const next = previous
+        .catch(() => undefined)
+        .then(() => (shouldAdd ? addToWishlist(id) : removeFromWishlist(id)))
+        .catch((e: any) => {
+          console.log("WISHLIST ACTION ERROR:", e?.response?.data || e?.message || e);
+          showToast(
+            e?.response?.status === 401
+              ? "Please log in to use your wishlist."
+              : e?.response?.data?.message || e?.message || "Couldn't update wishlist.",
           );
-        }
-      } catch (e: any) {
-        console.log(
-          "WISHLIST ACTION ERROR:",
-          e?.response?.data || e?.message || e,
-        );
-        const message =
-          e?.response?.status === 401
-            ? "Please log in to use your wishlist."
-            : e?.response?.data?.message ||
-              e?.message ||
-              "Couldn't update wishlist.";
-        showToast(message);
-      } finally {
-        setWishBusyId(null);
-      }
+          // Reconcile after failure rather than leaving the optimistic heart incorrect.
+          void syncWishlist();
+        })
+        .finally(() => {
+          if (wishlistQueues.current[id] === next) delete wishlistQueues.current[id];
+        });
+      wishlistQueues.current[id] = next;
     },
-    [wishlistIds, wishBusyId, requireLogin],
+    [wishlistIds, requireLogin, syncWishlist],
   );
 
   const loadData = useCallback(
@@ -1053,7 +1311,6 @@ export default function CategoriesScreen() {
 
   useFocusEffect(
     useCallback(() => {
-
       if (!initializedRef.current) {
         initializedRef.current = true;
         const routeId = String(params.categoryId || "");
@@ -1083,6 +1340,55 @@ export default function CategoriesScreen() {
     [categories, selectedCategoryId, selectedCategoryName],
   );
 
+  // Dynamic theme for the floating cart. Resolve the selected category by ID
+  // first, then normalized name; avoid empty-ID matches and stale array indexes.
+  const categoryThemePalette = [
+    "#2563EB",
+    "#16A34A",
+    "#DB2777",
+    "#EA580C",
+    "#9333EA",
+    "#0891B2",
+    "#0D9488",
+    "#D97706",
+    "#DC2626",
+    "#4F46E5",
+    "#65A30D",
+    "#C026D3",
+    "#0284C7",
+    "#B45309",
+    "#475569",
+    "#059669",
+    "#7C3AED",
+    "#BE123C",
+  ];
+  const normalizedSelectedName = selectedCategoryName.trim().toLowerCase();
+  const isAllProducts =
+    !selectedCategoryId &&
+    (!normalizedSelectedName || normalizedSelectedName === "all products");
+  const selectedThemeIndex = categories.findIndex((category) => {
+    const categoryId = getId(category);
+    const categoryName = getName(category).trim().toLowerCase();
+    return (
+      (!!selectedCategoryId &&
+        !!categoryId &&
+        categoryId === selectedCategoryId) ||
+      (!!normalizedSelectedName && categoryName === normalizedSelectedName)
+    );
+  });
+  // If the category list is still loading (deep link), derive a stable palette
+  // slot from its name instead of reverting to the default indigo color.
+  const stableCategoryHash = normalizedSelectedName
+    .split("")
+    .reduce((hash, char) => (hash * 31 + char.charCodeAt(0)) >>> 0, 0);
+  const resolvedThemeIndex =
+    selectedThemeIndex >= 0
+      ? selectedThemeIndex
+      : stableCategoryHash % categoryThemePalette.length;
+  const categoryAccent = isAllProducts
+    ? "#312E81"
+    : categoryThemePalette[resolvedThemeIndex];
+
   // Load subcategories for the active category. The category page API is
   // fetched independently so subcategory chips do not depend on product data.
   React.useEffect(() => {
@@ -1092,6 +1398,7 @@ export default function CategoriesScreen() {
       : selectedCategoryId;
 
     setSelectedSubCategoryId("");
+    setSelectedBrand("");
     if (!categoryId || selectedCategoryName === "All Products") {
       setSubCategories([]);
       setSubCategoriesLoading(false);
@@ -1113,6 +1420,19 @@ export default function CategoriesScreen() {
 
     const loadSubCategories = async () => {
       setSubCategoriesLoading(true);
+      const subCategoryCacheKey = `${SUBCATEGORY_CACHE_PREFIX}${categoryId}`;
+      try {
+        const cachedRaw = await AsyncStorage.getItem(subCategoryCacheKey);
+        if (active && cachedRaw) {
+          const cachedList = JSON.parse(cachedRaw);
+          if (Array.isArray(cachedList)) {
+            setSubCategories(cachedList);
+            setSubCategoriesLoading(false);
+          }
+        }
+      } catch (cacheError) {
+        console.log("SUBCATEGORY CACHE READ ERROR:", cacheError);
+      }
       try {
         const response = await api.get(
           `/category/${encodeURIComponent(categoryId)}/subcategories`,
@@ -1131,7 +1451,12 @@ export default function CategoriesScreen() {
             const id = getId(item);
             if (id && item?.isActive !== false) unique.set(id, item);
           });
-          setSubCategories(Array.from(unique.values()));
+          const nextSubCategories = Array.from(unique.values());
+          setSubCategories(nextSubCategories);
+          AsyncStorage.setItem(
+            subCategoryCacheKey,
+            JSON.stringify(nextSubCategories),
+          ).catch((e) => console.log("SUBCATEGORY CACHE WRITE ERROR:", e));
         }
       } catch (error: any) {
         console.log(
@@ -1205,16 +1530,25 @@ export default function CategoriesScreen() {
     subCategories,
   ]);
 
+  const productsByBrand = useMemo(() => {
+    if (!selectedBrand) return visibleProducts;
+    return visibleProducts.filter(
+      (product) => getBrandName(product) === selectedBrand,
+    );
+  }, [visibleProducts, selectedBrand]);
+
   const selectCategory = (category: Category | null) => {
     if (!category) {
       setSelectedCategoryId("");
       setSelectedCategoryName("All Products");
       setSelectedSubCategoryId("");
+      setSelectedBrand("");
       return;
     }
     setSelectedCategoryId(getId(category));
     setSelectedCategoryName(getName(category));
     setSelectedSubCategoryId("");
+    setSelectedBrand("");
   };
 
   const openProduct = (product: Product) => {
@@ -1229,7 +1563,109 @@ export default function CategoriesScreen() {
   const openCart = () => router.push("/cart" as any);
 
   if (loading && categories.length === 0 && products.length === 0) {
-    return <CategoriesLoadingVideo />;
+    return (
+      <SafeAreaView style={styles.safeArea} edges={["top"]}>
+        <View pointerEvents="none" style={styles.pageShineLayer}>
+          <ShineOverlay />
+        </View>
+        {/* Full-page cache-first skeleton: header, sidebar, heading, brands and products. */}
+        <View style={styles.header}>
+          <View style={styles.headerTitleWrap}>
+            <View
+              style={[
+                styles.skeletonLine,
+                { width: 125, height: 17, borderRadius: 6 },
+              ]}
+            />
+            <View
+              style={[
+                styles.skeletonLine,
+                { width: 82, height: 9, borderRadius: 5, marginTop: 6 },
+              ]}
+            />
+          </View>
+          <View style={styles.headerActions}>
+            <View
+              style={[
+                styles.skeletonLine,
+                { width: 36, height: 36, borderRadius: 12 },
+              ]}
+            />
+          </View>
+        </View>
+        <View style={[styles.searchBar, { borderColor: "#EEF0F6" }]}>
+          <View
+            style={[
+              styles.skeletonLine,
+              { width: 18, height: 18, borderRadius: 5 },
+            ]}
+          />
+          <View style={[styles.skeletonLine, { flex: 1, height: 11 }]} />
+        </View>
+        <View style={styles.body}>
+          <View style={styles.sidebar}>
+            <ScrollView
+              showsVerticalScrollIndicator={false}
+              contentContainerStyle={styles.sidebarContent}
+            >
+              {Array.from({ length: 6 }).map((_, index) => (
+                <SkeletonCategoryItem
+                  key={`full-page-category-${index}`}
+                  active={index === 0}
+                />
+              ))}
+            </ScrollView>
+          </View>
+          <View style={styles.productsPanel}>
+            <CategoryHeadingSkeleton />
+            <View style={{ marginBottom: 14 }}>
+              <View
+                style={{
+                  flexDirection: "row",
+                  justifyContent: "space-between",
+                  alignItems: "center",
+                  marginBottom: 10,
+                }}
+              >
+                <View style={[styles.skeletonLine, { width: 92, height: 9 }]} />
+                <View style={[styles.skeletonLine, { width: 65, height: 8 }]} />
+              </View>
+              <ScrollView
+                horizontal
+                showsHorizontalScrollIndicator={false}
+                contentContainerStyle={{ gap: 10 }}
+              >
+                {Array.from({ length: 5 }).map((_, index) => (
+                  <View
+                    key={`brand-skeleton-${index}`}
+                    style={{ width: 60, alignItems: "center" }}
+                  >
+                    <View
+                      style={[
+                        styles.skeletonLine,
+                        { width: 52, height: 52, borderRadius: 26 },
+                      ]}
+                    />
+                    <View
+                      style={[
+                        styles.skeletonLine,
+                        { width: 42, height: 7, marginTop: 7 },
+                      ]}
+                    />
+                  </View>
+                ))}
+              </ScrollView>
+            </View>
+            <ScrollView
+              showsVerticalScrollIndicator={false}
+              contentContainerStyle={styles.productListContent}
+            >
+              <ProductGridSkeleton />
+            </ScrollView>
+          </View>
+        </View>
+      </SafeAreaView>
+    );
   }
 
   return (
@@ -1238,36 +1674,27 @@ export default function CategoriesScreen() {
         <ShineOverlay />
       </View>
       <View style={styles.header}>
-        <Pressable style={styles.headerIcon} onPress={() => router.back()}>
-          <Ionicons name="arrow-back" size={23} color="#34405A" />
-        </Pressable>
-        <View style={styles.brand}>
-          <View style={styles.brandMark}>
-            <Ionicons name="bag-handle" size={19} color="#4639A8" />
-          </View>
-          <Text style={styles.brandText}>
-            odi<Text style={styles.brandAccent}>kart</Text>
+        <View style={styles.headerTitleWrap}>
+          <Text style={styles.headerCategoryTitle} numberOfLines={1}>
+            {selectedCategoryName || "Categories"}
+          </Text>
+          <Text style={styles.headerSubCategoryTitle} numberOfLines={1}>
+            {selectedSubCategoryId
+              ? getName(
+                  subCategories.find(
+                    (item) => getId(item) === selectedSubCategoryId,
+                  ) || { name: "Subcategory" },
+                )
+              : "All subcategories"}
           </Text>
         </View>
         <View style={styles.headerActions}>
           <Pressable
             style={styles.headerIcon}
-            onPress={() => setSearchVisible((value) => !value)}
-            accessibilityLabel="Search products"
+            onPress={() => router.push("/(tabs)/SearchPage" as any)}
+            accessibilityLabel="Open search page"
           >
             <Ionicons name="search" size={22} color="#34405A" />
-          </Pressable>
-          <Pressable
-            style={styles.headerIcon}
-            onPress={openCart}
-            accessibilityLabel="Open cart"
-          >
-            <Ionicons name="cart-outline" size={24} color="#34405A" />
-            {cartCount > 0 ? (
-              <View style={styles.cartBadge}>
-                <Text style={styles.cartBadgeText}>{cartCount}</Text>
-              </View>
-            ) : null}
           </Pressable>
         </View>
       </View>
@@ -1300,70 +1727,187 @@ export default function CategoriesScreen() {
             showsVerticalScrollIndicator={false}
             contentContainerStyle={styles.sidebarContent}
           >
-            {loading && categories.length === 0 ? (
-              <SkeletonCategoryItem active />
-            ) : (
-              <Pressable
-                onPress={() => selectCategory(null)}
-                style={[
-                  styles.sidebarItem,
-                  !selectedCategoryId &&
-                    selectedCategoryName === "All Products" &&
-                    styles.sidebarItemActive,
-                ]}
-              >
-                <View style={[styles.categoryThumb, styles.allThumb]}>
-                  <Ionicons
-                    name="apps-outline"
-                    size={22}
-                    color={COLORS.primary}
-                  />
-                </View>
-                <Text
+            {selectedCategoryName !== "All Products" ? (
+              <>
+                <Pressable
                   style={[
-                    styles.sidebarLabel,
-                    !selectedCategoryId &&
-                      selectedCategoryName === "All Products" &&
-                      styles.sidebarLabelActive,
+                    styles.sidebarBackButton,
+                    { borderColor: `${categoryAccent}35` },
+                  ]}
+                  onPress={() => selectCategory(null)}
+                >
+                  <Ionicons
+                    name="grid-outline"
+                    size={17}
+                    color={categoryAccent}
+                  />
+                  <Text style={styles.sidebarBackText}>Categories</Text>
+                </Pressable>
+                <Pressable
+                  onPress={() => {
+                    setSelectedSubCategoryId("");
+                    setSelectedBrand("");
+                  }}
+                  style={[
+                    styles.sidebarItem,
+                    !selectedSubCategoryId && [
+                      styles.sidebarItemActive,
+                      {
+                        backgroundColor: `${categoryAccent}12`,
+                        borderColor: `${categoryAccent}35`,
+                      },
+                    ],
                   ]}
                 >
-                  All Products
-                </Text>
-              </Pressable>
-            )}
-            {loading && categories.length === 0
-              ? Array.from({ length: 5 }).map((_, index) => (
-                  <SkeletonCategoryItem key={`category-skeleton-${index}`} />
-                ))
-              : categories.map((category, index) => {
-                  const active =
-                    (!!selectedCategoryId &&
-                      getId(category) === selectedCategoryId) ||
-                    getName(category).toLowerCase() ===
-                      selectedCategoryName.toLowerCase();
-                  return (
-                    <Pressable
-                      key={getId(category) || `${getName(category)}-${index}`}
-                      onPress={() => selectCategory(category)}
-                      style={[
-                        styles.sidebarItem,
-                        active && styles.sidebarItemActive,
-                      ]}
-                    >
-                      <View style={styles.categoryThumb}>
-                        <CategoryThumb category={category} />
-                      </View>
-                      <Text
+                  <View
+                    style={[
+                      styles.categoryThumb,
+                      { backgroundColor: `${categoryAccent}12` },
+                    ]}
+                  >
+                    <Ionicons
+                      name="apps-outline"
+                      size={22}
+                      color={categoryAccent}
+                    />
+                  </View>
+                  <Text
+                    style={[
+                      styles.sidebarLabel,
+                      !selectedSubCategoryId && [
+                        styles.sidebarLabelActive,
+                        { color: categoryAccent },
+                      ],
+                    ]}
+                  >
+                    All
+                  </Text>
+                </Pressable>
+                {subCategoriesLoading && subCategories.length === 0 ? (
+                  <View style={styles.subCategorySidebarLoading}>
+                    <Text style={styles.subCategoryLoadingText}>Loading…</Text>
+                  </View>
+                ) : (
+                  subCategories.map((item, index) => {
+                    const id = getId(item);
+                    const active = selectedSubCategoryId === id;
+                    return (
+                      <Pressable
+                        key={id || `${getName(item)}-${index}`}
+                        onPress={() => {
+                          setSelectedSubCategoryId(id);
+                          setSelectedBrand("");
+                        }}
                         style={[
-                          styles.sidebarLabel,
-                          active && styles.sidebarLabelActive,
+                          styles.sidebarItem,
+                          active && [
+                            styles.sidebarItemActive,
+                            {
+                              backgroundColor: `${categoryAccent}12`,
+                              borderColor: `${categoryAccent}35`,
+                            },
+                          ],
                         ]}
                       >
-                        {getName(category)}
-                      </Text>
-                    </Pressable>
-                  );
-                })}
+                        <SubCategoryThumb subCategory={item} index={index} />
+                        <Text
+                          style={[
+                            styles.sidebarLabel,
+                            active && [
+                              styles.sidebarLabelActive,
+                              { color: categoryAccent },
+                            ],
+                          ]}
+                          numberOfLines={2}
+                        >
+                          {getName(item)}
+                        </Text>
+                      </Pressable>
+                    );
+                  })
+                )}
+              </>
+            ) : (
+              <>
+                {loading && categories.length === 0 ? (
+                  <SkeletonCategoryItem active />
+                ) : (
+                  <Pressable
+                    onPress={() => selectCategory(null)}
+                    style={[
+                      styles.sidebarItem,
+                      !selectedCategoryId &&
+                        selectedCategoryName === "All Products" &&
+                        styles.sidebarItemActive,
+                    ]}
+                  >
+                    <View style={[styles.categoryThumb, styles.allThumb]}>
+                      <Ionicons
+                        name="apps-outline"
+                        size={22}
+                        color={COLORS.primary}
+                      />
+                    </View>
+                    <Text
+                      style={[
+                        styles.sidebarLabel,
+                        !selectedCategoryId &&
+                          selectedCategoryName === "All Products" &&
+                          styles.sidebarLabelActive,
+                      ]}
+                    >
+                      All Products
+                    </Text>
+                  </Pressable>
+                )}
+                {loading && categories.length === 0
+                  ? Array.from({ length: 5 }).map((_, index) => (
+                      <SkeletonCategoryItem
+                        key={`category-skeleton-${index}`}
+                      />
+                    ))
+                  : categories.map((category, index) => {
+                      const active =
+                        (!!selectedCategoryId &&
+                          getId(category) === selectedCategoryId) ||
+                        getName(category).toLowerCase() ===
+                          selectedCategoryName.toLowerCase();
+                      return (
+                        <Pressable
+                          key={
+                            getId(category) || `${getName(category)}-${index}`
+                          }
+                          onPress={() => selectCategory(category)}
+                          style={[
+                            styles.sidebarItem,
+                            active && [
+                              styles.sidebarItemActive,
+                              {
+                                backgroundColor: `${categoryAccent}12`,
+                                borderColor: `${categoryAccent}35`,
+                              },
+                            ],
+                          ]}
+                        >
+                          <View style={styles.categoryThumb}>
+                            <CategoryThumb category={category} />
+                          </View>
+                          <Text
+                            style={[
+                              styles.sidebarLabel,
+                              active && [
+                                styles.sidebarLabelActive,
+                                { color: categoryAccent },
+                              ],
+                            ]}
+                          >
+                            {getName(category)}
+                          </Text>
+                        </Pressable>
+                      );
+                    })}
+              </>
+            )}
           </ScrollView>
         </View>
 
@@ -1376,7 +1920,7 @@ export default function CategoriesScreen() {
                 <Text numberOfLines={1} style={styles.eyebrow}>
                   {selectedCategoryName.toUpperCase()}
                 </Text>
-                <Text style={styles.headingTitle}>
+                <Text style={[styles.headingTitle, { color: categoryAccent }]}>
                   {selectedCategoryName === "All Products"
                     ? "All Products"
                     : selectedCategoryName}
@@ -1384,69 +1928,105 @@ export default function CategoriesScreen() {
               </View>
               <View style={styles.countPill}>
                 <Text style={styles.countText}>
-                  {visibleProducts.length} products
+                  {productsByBrand.length} products
                 </Text>
               </View>
             </View>
           )}
 
-          {selectedCategoryName !== "All Products" &&
-          (subCategories.length > 0 || subCategoriesLoading) ? (
-            <View style={styles.subCategorySection}>
+          {selectedCategoryName !== "All Products" ? (
+            <View style={styles.brandShowcaseHeader}>
+              <View style={styles.brandShowcaseTitleRow}>
+                <Text style={styles.brandFilterLabel}>SHOP BY BRAND</Text>
+                <Text style={styles.brandShowcaseHint}>Swipe to explore</Text>
+              </View>
               <ScrollView
                 horizontal
                 showsHorizontalScrollIndicator={false}
-                contentContainerStyle={styles.subCategoryList}
+                contentContainerStyle={styles.brandFilterList}
               >
-                <Pressable
-                  onPress={() => setSelectedSubCategoryId("")}
-                  style={[
-                    styles.subCategoryChip,
-                    !selectedSubCategoryId && styles.subCategoryChipActive,
-                  ]}
-                >
-                  <View
-                    style={[
-                      styles.subCategoryThumbWrap,
-                      { backgroundColor: "#EDEEFF" },
-                    ]}
-                  >
-                    <Ionicons name="apps-outline" size={16} color="#5546C7" />
-                  </View>
-                  <Text
-                    style={[
-                      styles.subCategoryChipText,
-                      !selectedSubCategoryId && styles.subCategoryChipTextActive,
-                    ]}
-                  >
-                    All
-                  </Text>
-                </Pressable>
-                {subCategories.map((item, index) => {
-                  const id = getId(item);
-                  const active = selectedSubCategoryId === id;
-                  return (
+                {Array.from(
+                  new Map(
+                    visibleProducts
+                      .map((product) => {
+                        const name = getBrandName(product);
+                        if (!name) return null;
+                        const normalizedBrandKey = name
+                          .toLowerCase()
+                          .replace(/[’']/g, "")
+                          .replace(/[^a-z0-9]+/g, " ")
+                          .trim();
+                        const compactBrandKey = normalizedBrandKey.replace(
+                          /\s/g,
+                          "",
+                        );
+                        const image =
+                          getBrandImage(product) ||
+                          brandLogoLookup[normalizedBrandKey] ||
+                          brandLogoLookup[compactBrandKey];
+                        return [name, { name, image }];
+                      })
+                      .filter(Boolean) as Array<
+                      [string, { name: string; image: string }]
+                    >,
+                  ).values(),
+                )
+                  .sort((a, b) => a.name.localeCompare(b.name))
+                  .map((brand) => (
                     <Pressable
-                      key={id || `${getName(item)}-${index}`}
-                      onPress={() => setSelectedSubCategoryId(id)}
+                      key={brand.name}
+                      onPress={() => setSelectedBrand(brand.name)}
                       style={[
-                        styles.subCategoryChip,
-                        active && styles.subCategoryChipActive,
+                        styles.brandImageCard,
+                        selectedBrand === brand.name && [
+                          styles.brandImageCardActive,
+                          {
+                            borderColor: categoryAccent,
+                            backgroundColor: `${categoryAccent}08`,
+                          },
+                        ],
                       ]}
                     >
-                      <SubCategoryThumb subCategory={item} index={index} />
+                      <View
+                        style={[
+                          styles.brandImageCircle,
+                          selectedBrand === brand.name && {
+                            borderColor: categoryAccent,
+                          },
+                        ]}
+                      >
+                        {brand.image ? (
+                          <BrandLogo
+                            uri={brand.image}
+                            name={brand.name}
+                            accent={categoryAccent}
+                          />
+                        ) : (
+                          <Text
+                            style={[
+                              styles.brandInitials,
+                              selectedBrand === brand.name && {
+                                color: categoryAccent,
+                              },
+                            ]}
+                          >
+                            {brand.name.slice(0, 2).toUpperCase()}
+                          </Text>
+                        )}
+                      </View>
                       <Text
                         numberOfLines={1}
                         style={[
-                          styles.subCategoryChipText,
-                          active && styles.subCategoryChipTextActive,
+                          styles.brandImageCardName,
+                          selectedBrand === brand.name && {
+                            color: categoryAccent,
+                          },
                         ]}
                       >
-                        {getName(item)}
+                        {brand.name}
                       </Text>
                     </Pressable>
-                  );
-                })}
+                  ))}
               </ScrollView>
             </View>
           ) : null}
@@ -1461,7 +2041,7 @@ export default function CategoriesScreen() {
           ) : (
             <FlatList
               key="product-grid"
-              data={visibleProducts}
+              data={productsByBrand}
               numColumns={2}
               initialNumToRender={6}
               maxToRenderPerBatch={8}
@@ -1484,6 +2064,7 @@ export default function CategoriesScreen() {
               renderItem={({ item }) => (
                 <ProductCard
                   product={item}
+                  accentColor={categoryAccent}
                   onPress={() => openProduct(item)}
                   onWish={() => handleWishlist(item)}
                   wished={wishlistIds.includes(
@@ -1532,6 +2113,13 @@ export default function CategoriesScreen() {
           )}
         </View>
       </View>
+      <FloatingViewCart
+        itemCount={cartCount}
+        previewImages={cartPreviewImages}
+        accentColor={categoryAccent}
+        onPress={() => router.push("/cart")}
+        reduceMotion={reduceMotion}
+      />
     </SafeAreaView>
   );
 }
@@ -1547,7 +2135,7 @@ const styles = StyleSheet.create({
     width: "100%",
     height: "100%",
   },
-  safeArea: { flex: 1, backgroundColor: "#F4F6FB" },
+  safeArea: { flex: 1, backgroundColor: "#F7F8FC" },
   pageShineLayer: {
     ...StyleSheet.absoluteFillObject,
     zIndex: 0,
@@ -1555,21 +2143,14 @@ const styles = StyleSheet.create({
   },
   header: {
     zIndex: 1,
-    height: 66,
+    minHeight: 48,
     marginHorizontal: 12,
-    marginTop: 5,
-    marginBottom: 12,
-    paddingHorizontal: 14,
-    borderRadius: 22,
-    backgroundColor: "#FFFFFF",
+    marginTop: 2,
+    marginBottom: 6,
+    paddingHorizontal: 2,
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "space-between",
-    shadowColor: "#26345B",
-    shadowOffset: { width: 0, height: 5 },
-    shadowOpacity: 0.06,
-    shadowRadius: 14,
-    elevation: 3,
   },
   headerIcon: {
     width: 40,
@@ -1577,6 +2158,24 @@ const styles = StyleSheet.create({
     borderRadius: 14,
     alignItems: "center",
     justifyContent: "center",
+  },
+  headerTitleWrap: {
+    flex: 1,
+    minWidth: 0,
+    justifyContent: "center",
+    paddingRight: 10,
+  },
+  headerCategoryTitle: {
+    color: "#182238",
+    fontSize: 17,
+    fontWeight: "900",
+    letterSpacing: -0.3,
+  },
+  headerSubCategoryTitle: {
+    color: "#7D8798",
+    fontSize: 11,
+    fontWeight: "600",
+    marginTop: 3,
   },
   brand: {
     flexDirection: "row",
@@ -1636,7 +2235,7 @@ const styles = StyleSheet.create({
     paddingBottom: 82,
   },
   sidebar: {
-    width: 82,
+    width: 94,
     backgroundColor: "#FFFFFF",
     borderTopLeftRadius: 20,
     borderTopRightRadius: 20,
@@ -1644,12 +2243,27 @@ const styles = StyleSheet.create({
     borderRightColor: "#EEF0F6",
   },
   sidebarContent: { paddingTop: 9, paddingBottom: 25, alignItems: "center" },
+  sidebarBackButton: {
+    width: "94%",
+    minHeight: 48,
+    marginBottom: 8,
+    paddingHorizontal: 6,
+    borderRadius: 14,
+    borderWidth: 1,
+    backgroundColor: "#FFFFFF",
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 5,
+  },
+  sidebarBackText: { color: "#596477", fontSize: 9, fontWeight: "900" },
+  subCategorySidebarLoading: { paddingVertical: 12, alignItems: "center" },
   sidebarItem: {
     width: "94%",
-    minHeight: 101,
-    marginBottom: 5,
-    paddingVertical: 8,
-    paddingHorizontal: 3,
+    minHeight: 108,
+    marginBottom: 6,
+    paddingVertical: 9,
+    paddingHorizontal: 4,
     borderRadius: 15,
     alignItems: "center",
     justifyContent: "center",
@@ -1661,9 +2275,9 @@ const styles = StyleSheet.create({
     borderColor: "#DCDDFB",
   },
   categoryThumb: {
-    width: 64,
-    height: 64,
-    borderRadius: 21,
+    width: 66,
+    height: 66,
+    borderRadius: 20,
     backgroundColor: "#F3F4FB",
     alignItems: "center",
     justifyContent: "center",
@@ -1674,16 +2288,16 @@ const styles = StyleSheet.create({
   sidebarLabel: {
     width: "100%",
     marginTop: 7,
-    paddingHorizontal: 1,
+    paddingHorizontal: 2,
     color: "#596477",
-    fontSize: 9,
+    fontSize: 10,
     fontWeight: "700",
     textAlign: "center",
-    lineHeight: 13,
+    lineHeight: 14,
     flexShrink: 1,
   },
   sidebarLabelActive: { color: "#4639A8", fontWeight: "900" },
-  productsPanel: { flex: 1, minWidth: 0, paddingLeft: 8 },
+  productsPanel: { flex: 1, minWidth: 0, paddingLeft: 9, paddingRight: 2 },
   categoryHeading: {
     minHeight: 74,
     paddingTop: 10,
@@ -1736,8 +2350,8 @@ const styles = StyleSheet.create({
     gap: 4,
   },
   subCategoryThumbWrap: {
-    width: 30,
-    height: 30,
+    width: 58,
+    height: 58,
     borderRadius: 9,
     alignItems: "center",
     justifyContent: "center",
@@ -1746,11 +2360,11 @@ const styles = StyleSheet.create({
   subCategoryImage: {
     width: "100%",
     height: "100%",
-    borderRadius: 9,
+    borderRadius: 12,
   },
   subCategoryChipActive: {
     backgroundColor: "#dfddf6",
-    borderColor: "#4F46E5"
+    borderColor: "#4F46E5",
   },
   subCategoryChipText: {
     maxWidth: 86,
@@ -1760,8 +2374,113 @@ const styles = StyleSheet.create({
     textAlign: "center",
   },
   subCategoryChipTextActive: {
-    color:"#2e189a"
+    color: "#2e189a",
   },
+  subCategoryGridContent: { paddingTop: 4, paddingBottom: 32 },
+  subCategoryGrid: {
+    flexDirection: "row",
+    flexWrap: "wrap",
+    gap: 9,
+    paddingRight: 5,
+  },
+  subCategoryGridCard: {
+    width: "48%",
+    minHeight: 122,
+    padding: 11,
+    borderRadius: 19,
+    borderWidth: 1,
+    borderColor: "#E6EAF2",
+    backgroundColor: "#FFFFFF",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 8,
+    shadowColor: "#24345A",
+    shadowOffset: { width: 0, height: 3 },
+    shadowOpacity: 0.04,
+    shadowRadius: 7,
+    elevation: 1,
+  },
+  subCategoryGridTitle: {
+    color: "#27344A",
+    fontSize: 11,
+    fontWeight: "800",
+    textAlign: "center",
+    flex: 1,
+  },
+  subCategoryLoading: { padding: 20, alignItems: "center" },
+  subCategoryLoadingText: { color: "#7A8498", fontSize: 12, fontWeight: "700" },
+  brandShowcaseHeader: { marginBottom: 10, paddingTop: 5 },
+  brandShowcaseTitleRow: {
+    flexDirection: "row",
+    justifyContent: "space-between",
+    alignItems: "center",
+    marginBottom: 7,
+  },
+  brandShowcaseHint: { color: "#9AA3B2", fontSize: 9, fontWeight: "700" },
+  brandImageCard: {
+    width: 66,
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 5,
+    paddingVertical: 5,
+    borderRadius: 15,
+    borderWidth: 1,
+    borderColor: "transparent",
+  },
+  brandImageCardActive: { borderWidth: 1.5 },
+  brandImageCircle: {
+    width: 48,
+    height: 48,
+    borderRadius: 24,
+    borderWidth: 1,
+    borderColor: "#E8EBF3",
+    backgroundColor: "#FFFFFF",
+    alignItems: "center",
+    justifyContent: "center",
+    overflow: "hidden",
+  },
+  brandLogoImage: { width: "84%", height: "84%" },
+  brandInitials: { color: "#7D8798", fontSize: 14, fontWeight: "900" },
+  brandImageCardName: {
+    maxWidth: 64,
+    color: "#667085",
+    fontSize: 9,
+    fontWeight: "800",
+    textAlign: "center",
+  },
+  subCategoryBack: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 5,
+    alignSelf: "flex-start",
+    paddingVertical: 7,
+    paddingHorizontal: 9,
+    backgroundColor: "#FFFFFF",
+    borderRadius: 9,
+    borderWidth: 1,
+    borderColor: "#E7EAF2",
+    marginBottom: 9,
+  },
+  subCategoryBackText: { color: "#35415C", fontSize: 10, fontWeight: "800" },
+  brandFilterLabel: {
+    color: "#7A8498",
+    fontSize: 9,
+    fontWeight: "900",
+    letterSpacing: 1.2,
+    marginBottom: 6,
+  },
+  brandFilterList: { gap: 7, paddingBottom: 4 },
+  brandFilterChip: {
+    borderWidth: 1,
+    borderColor: "#E2E7F0",
+    backgroundColor: "#FFFFFF",
+    borderRadius: 22,
+    paddingHorizontal: 13,
+    paddingVertical: 9,
+  },
+  brandFilterChipActive: { backgroundColor: "#283F98", borderColor: "#283F98" },
+  brandFilterChipText: { color: "#566277", fontSize: 10, fontWeight: "800" },
+  brandFilterChipTextActive: { color: "#FFFFFF" },
   productListContent: { paddingBottom: 35, flexGrow: 1 },
   productRow: { gap: 8, marginBottom: 9 },
   productCard: {
@@ -2160,4 +2879,3 @@ const styles = StyleSheet.create({
     maxWidth: 220,
   },
 });
- 
