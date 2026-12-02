@@ -1,3 +1,4 @@
+import * as Location from "expo-location";
 import { router, useLocalSearchParams } from "expo-router";
 import {
   ArrowLeft,
@@ -93,8 +94,21 @@ const EMPTY_FORM: FormState = {
 };
 
 export default function AddAddressScreen() {
-  const { addressId } = useLocalSearchParams<{ addressId?: string }>();
+  const { addressId, latitude, longitude, selectedAddress } =
+    useLocalSearchParams<{
+      addressId?: string;
+      latitude?: string;
+      longitude?: string;
+      selectedAddress?: string;
+    }>();
   const isEditMode = Boolean(addressId);
+
+  const [mapCoordinates, setMapCoordinates] = useState<{
+    latitude: number | null;
+    longitude: number | null;
+  }>({ latitude: null, longitude: null });
+  const [mapAddress, setMapAddress] = useState("");
+  const [locationDetected, setLocationDetected] = useState(false);
 
   const [form, setForm] = useState<FormState>({ ...EMPTY_FORM });
   const [loadingAddress, setLoadingAddress] = useState(isEditMode);
@@ -103,6 +117,49 @@ export default function AddAddressScreen() {
   const [postOffices, setPostOffices] = useState<PostOffice[]>([]);
   const [postOfficeOpen, setPostOfficeOpen] = useState(false);
   const [postOfficeSearch, setPostOfficeSearch] = useState("");
+
+  // Integrate the map picker selection into the address form. Coordinates are
+  // saved with the address, and reverse-geocoding fills location fields when possible.
+  useEffect(() => {
+    if (isEditMode) return;
+
+    const lat = latitude !== undefined ? Number(latitude) : NaN;
+    const lng = longitude !== undefined ? Number(longitude) : NaN;
+    if (!Number.isFinite(lat) || !Number.isFinite(lng)) return;
+
+    let cancelled = false;
+    setMapCoordinates({ latitude: lat, longitude: lng });
+    if (typeof selectedAddress === "string" && selectedAddress.trim()) {
+      setMapAddress(selectedAddress.trim());
+    }
+
+    const fillFromMap = async () => {
+      try {
+        const results = await Location.reverseGeocodeAsync({ latitude: lat, longitude: lng });
+        if (cancelled || !results?.length) return;
+        const place = results[0];
+        setLocationDetected(true);
+        const postal = String(place.postalCode || "").replace(/\D/g, "").slice(0, 6);
+        setForm((previous) => ({
+          ...previous,
+          houseNumber: previous.houseNumber || place.streetNumber || "",
+          street: previous.street || place.street || place.streetNumber || "",
+          area: previous.area || place.district || place.subregion || place.name || "",
+          city: previous.city || place.city || place.subregion || place.region || "",
+          postalCode: previous.postalCode || postal,
+          district: previous.district || place.district || place.subregion || place.city || "",
+          state: previous.state || place.region || "",
+          country: previous.country || place.country || "India",
+        }));
+        if (postal.length === 6) fetchPinDetails(postal, true, "");
+      } catch (error) {
+        console.log("ADD ADDRESS MAP REVERSE GEOCODE ERROR:", error);
+      }
+    };
+
+    fillFromMap();
+    return () => { cancelled = true; };
+  }, [latitude, longitude, selectedAddress, isEditMode]);
 
   const updateField = <K extends keyof FormState>(
     key: K,
@@ -181,6 +238,15 @@ export default function AddAddressScreen() {
         deliveryInstructions: existing.deliveryInstructions || "",
         isDefault: Boolean(existing.isDefault),
       });
+      setMapCoordinates({
+        latitude: existing.location?.latitude ?? null,
+        longitude: existing.location?.longitude ?? null,
+      });
+      setMapAddress(
+        [existing.area, existing.city, existing.district, existing.state, existing.postalCode]
+          .filter(Boolean)
+          .join(", "),
+      );
 
       // Render saved fields immediately. PIN metadata is refreshed in the
       // background so a slow postal API cannot block the edit form.
@@ -473,8 +539,8 @@ export default function AddAddressScreen() {
         country: form.country.trim() || "India",
         deliveryInstructions: form.deliveryInstructions.trim(),
         location: {
-          latitude: null,
-          longitude: null,
+          latitude: mapCoordinates.latitude,
+          longitude: mapCoordinates.longitude,
         },
         isDefault: Boolean(form.isDefault),
       };
@@ -580,6 +646,48 @@ export default function AddAddressScreen() {
               accessibilityLabel="Odikart delivery and location illustration"
             />
           </View>
+
+          {/* MAP LOCATION PICKER */}
+          <View style={styles.mapLocationCard}>
+            <View style={styles.mapLocationTop}>
+              <View style={styles.mapLocationIcon}>
+                <MapPin size={18} color={colors.primary} />
+              </View>
+              <View style={styles.mapLocationCopy}>
+                <Text style={styles.mapLocationTitle}>Delivery location on map</Text>
+                <Text style={styles.mapLocationSubtitle}>Pin your exact delivery spot</Text>
+              </View>
+              {mapCoordinates.latitude !== null && mapCoordinates.longitude !== null && (
+                <View style={styles.mapSelectedBadge}>
+                  <Check size={12} color="#FFFFFF" />
+                </View>
+              )}
+            </View>
+            {mapAddress ? (
+              <Text style={styles.mapAddressText} numberOfLines={2}>{mapAddress}</Text>
+            ) : (
+              <Text style={styles.mapAddressPlaceholder}>No map location selected yet</Text>
+            )}
+            <Pressable
+              onPress={() => router.push("/checkout/select-location")}
+              style={({ pressed }) => [styles.selectMapButton, pressed && styles.pressed]}
+            >
+              <MapPin size={16} color="#FFFFFF" />
+              <Text style={styles.selectMapButtonText}>
+                {mapCoordinates.latitude !== null ? "Change map location" : "Select on map"}
+              </Text>
+            </Pressable>
+          </View>
+
+          {locationDetected && mapCoordinates.latitude !== null && (
+            <View style={styles.detectedLocationCard}>
+              <View style={styles.detectedLocationIcon}><Check size={15} color="#16A34A" /></View>
+              <View style={styles.detectedLocationTextWrap}>
+                <Text style={styles.detectedLocationTitle}>Location detected</Text>
+                <Text style={styles.detectedLocationSubtitle}>Address details filled where available. You can edit any field.</Text>
+              </View>
+            </View>
+          )}
 
           {/* PIN */}
           <View style={styles.pinCard}>
@@ -1253,6 +1361,38 @@ const styles = StyleSheet.create({
     width: "100%",
     height: "100%",
   },
+
+  mapLocationCard: {
+    padding: 15, borderRadius: 20, backgroundColor: "#FFFFFF",
+    borderWidth: 1, borderColor: "#DCE7FF", marginBottom: 13,
+    shadowColor: "#1D4ED8", shadowOffset: { width: 0, height: 4 },
+    shadowOpacity: 0.05, shadowRadius: 10, elevation: 2,
+  },
+  mapLocationTop: { flexDirection: "row", alignItems: "center" },
+  mapLocationIcon: {
+    width: 40, height: 40, borderRadius: 13, backgroundColor: "#EEF4FF",
+    alignItems: "center", justifyContent: "center",
+  },
+  mapLocationCopy: { flex: 1, marginLeft: 10 },
+  mapLocationTitle: { fontSize: 13, fontWeight: "800", color: colors.text },
+  mapLocationSubtitle: { marginTop: 3, fontSize: 10, color: colors.textSecondary },
+  mapSelectedBadge: {
+    width: 22, height: 22, borderRadius: 11, backgroundColor: colors.success,
+    alignItems: "center", justifyContent: "center",
+  },
+  mapAddressText: { marginTop: 12, fontSize: 11, lineHeight: 16, color: colors.textSecondary },
+  mapAddressPlaceholder: { marginTop: 12, fontSize: 11, color: colors.textMuted },
+  selectMapButton: {
+    marginTop: 12, height: 45, borderRadius: 13, backgroundColor: colors.primary,
+    flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 7,
+  },
+  selectMapButtonText: { color: "#FFFFFF", fontSize: 12, fontWeight: "800" },
+
+  detectedLocationCard: { flexDirection: "row", alignItems: "center", gap: 10, marginTop: 10, padding: 12, borderRadius: 14, backgroundColor: "#ECFDF3", borderWidth: 1, borderColor: "#CDEFD9" },
+  detectedLocationIcon: { width: 28, height: 28, borderRadius: 14, backgroundColor: "#D7F5E2", alignItems: "center", justifyContent: "center" },
+  detectedLocationTextWrap: { flex: 1 },
+  detectedLocationTitle: { fontSize: 12, fontWeight: "700", color: "#15803D" },
+  detectedLocationSubtitle: { marginTop: 2, fontSize: 10, lineHeight: 14, color: "#3F7754" },
 
   pinCard: {
     padding: 16,

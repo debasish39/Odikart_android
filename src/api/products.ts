@@ -25,17 +25,134 @@ const logRequest = async <T>(
     throw error;
   }
 };
+// ============================================
+// PRODUCTS CACHE
+// ============================================
 
-export const getProducts = async (search = "") => {
-  const normalizedSearch = search.trim();
-  return logRequest("Products", async () => {
-    const response = await api.get("/products", {
-      params: normalizedSearch ? { search: normalizedSearch } : {},
-    });
-    return response.data;
-  });
+const PRODUCTS_CACHE_TTL = 2 * 60 * 1000; // 2 minutes
+
+type ProductsCacheEntry = {
+  data: any;
+  timestamp: number;
 };
 
+const productsCache = new Map<string, ProductsCacheEntry>();
+
+// Avoid duplicate requests for the same search
+const productsRequests = new Map<string, Promise<any>>();
+
+const getProductsCacheKey = (search: string) =>
+  `products:${search.trim().toLowerCase()}`;
+
+// Clear cache after product changes
+export const clearProductsCache = (search?: string) => {
+  if (search !== undefined) {
+    productsCache.delete(getProductsCacheKey(search));
+    return;
+  }
+
+  productsCache.clear();
+};
+export const getProducts = async (search = "") => {
+  const normalizedSearch = search.trim();
+  const cacheKey = getProductsCacheKey(normalizedSearch);
+
+  // 1. Return valid cache immediately
+  const cached = productsCache.get(cacheKey);
+
+  if (cached && Date.now() - cached.timestamp < PRODUCTS_CACHE_TTL) {
+    console.log("[Products Cache] Hit ⚡");
+
+    return cached.data;
+  }
+
+  // 2. Reuse an already-running request
+  const existingRequest = productsRequests.get(cacheKey);
+
+  if (existingRequest) {
+    console.log("[Products API] Reusing existing request");
+
+    return existingRequest;
+  }
+
+  // 3. Fetch all product pages
+  const request = logRequest("Products", async () => {
+    const params = normalizedSearch
+      ? { search: normalizedSearch, page: 1 }
+      : { page: 1 };
+
+    const firstResponse = await api.get("/products", { params });
+    const firstData = firstResponse.data;
+
+    const firstProducts = firstData?.products ?? [];
+    const totalPages = Number(firstData?.totalPages || 1);
+
+    // No more pages to fetch
+    if (totalPages <= 1) {
+      const result = {
+        ...firstData,
+        products: firstProducts,
+      };
+
+      productsCache.set(cacheKey, {
+        data: result,
+        timestamp: Date.now(),
+      });
+
+      return result;
+    }
+
+    // Fetch remaining pages in parallel
+    const pageRequests = Array.from({ length: totalPages - 1 }, (_, index) =>
+      api.get("/products", {
+        params: {
+          ...(normalizedSearch ? { search: normalizedSearch } : {}),
+          page: index + 2,
+        },
+      }),
+    );
+
+    const pageResponses = await Promise.all(pageRequests);
+
+    // Merge products from every page
+    const allProducts = [
+      ...firstProducts,
+      ...pageResponses.flatMap((response) => response.data?.products ?? []),
+    ];
+
+    // Remove duplicate products
+    const uniqueProducts = Array.from(
+      new Map(
+        allProducts.map((product: any) => [product._id, product]),
+      ).values(),
+    );
+
+    const result = {
+      ...firstData,
+      products: uniqueProducts,
+      count: uniqueProducts.length,
+      total: uniqueProducts.length,
+    };
+
+    // 4. Store in cache
+    productsCache.set(cacheKey, {
+      data: result,
+      timestamp: Date.now(),
+    });
+
+    console.log(`[Products Cache] Saved ${uniqueProducts.length} products`);
+
+    return result;
+  });
+
+  productsRequests.set(cacheKey, request);
+
+  try {
+    return await request;
+  } finally {
+    productsRequests.delete(cacheKey);
+  }
+};
 // These public discovery endpoints are defined in the existing Express product router.
 const getDiscoveryProducts = (path: string, label: string) =>
   logRequest<ProductDiscoveryResponse>(label, async () => {

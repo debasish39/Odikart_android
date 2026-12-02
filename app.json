@@ -2,30 +2,31 @@
   "expo": {
     "name": "OdiKart",
     "slug": "android_odikart",
-    "version": "1.0.0",
+    "version": "1.0.55",
     "orientation": "default",
-    "icon": "./assets/images/odikart.webp",
+    "icon": "./assets/images/odikart.png",
     "scheme": "odikart",
     "userInterfaceStyle": "automatic",
-
     "ios": {
-      "icon": "./assets/images/odikart.webp"
+      "icon": "./assets/images/odikart.png"
     },
-
     "android": {
       "package": "in.odikart.app",
-      "icon": "./assets/images/odikart.webp",
+      "icon": "./assets/images/odikart.png",
       "googleServicesFile": "./google-services.json",
       "softwareKeyboardLayoutMode": "resize",
       "predictiveBackGestureEnabled": false,
       "edgeToEdgeEnabled": true,
-
+      "config": {
+        "googleMaps": {
+          "apiKey": "AIzaSyByANQt0AmKrmPrXTmpBWsg0iSmQzCEgrU"
+        }
+      },
       "statusBar": {
         "barStyle": "light-content",
-        "backgroundColor": "#312E81",
+        "backgroundColor": "#4F46E5",
         "translucent": true
       },
-
       "intentFilters": [
         {
           "action": "VIEW",
@@ -37,26 +38,21 @@
               "pathPrefix": "/products/"
             }
           ],
-          "category": [
-            "BROWSABLE",
-            "DEFAULT"
-          ]
+          "category": ["BROWSABLE", "DEFAULT"]
         }
       ]
     },
-
     "web": {
       "output": "static",
-      "favicon": "./assets/images/odikart.webp"
+      "favicon": "./assets/images/odikart.png"
     },
-
     "plugins": [
       "expo-router",
       [
         "expo-speech-recognition",
         {
-          "microphonePermission": "Allow Odikart to use your microphone for voice search.",
-          "speechRecognitionPermission": "Allow Odikart to recognize your spoken product searches."
+          "microphonePermission": "Allow Odikart to use my microphone for voice search.",
+          "speechRecognitionPermission": "Allow Odikart to recognize my spoken product searches."
         }
       ],
       [
@@ -73,23 +69,19 @@
         "expo-build-properties",
         {
           "android": {
-            "buildArchs": [
-              "armeabi-v7a",
-              "arm64-v8a"
-            ]
+            "buildArchs": ["armeabi-v7a", "arm64-v8a"]
           }
         }
       ],
       "expo-status-bar",
       "./plugins/withOdiKartNative",
-      "expo-video"
+      "expo-video",
+      "expo-splash-screen"
     ],
-
     "experiments": {
       "typedRoutes": true,
       "reactCompiler": true
     },
-
     "extra": {
       "router": {},
       "eas": {

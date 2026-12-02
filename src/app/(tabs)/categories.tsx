@@ -8,6 +8,7 @@ import {
   Easing,
   FlatList,
   Image,
+  Modal,
   Pressable,
   RefreshControl,
   ScrollView,
@@ -225,6 +226,70 @@ function getProductImage(product: Product): string {
     media: product.media,
     variants: product.variants,
   });
+}
+
+function getProductImages(product: Product): string[] {
+  const candidates = [
+    product.images,
+    product.productImages,
+    product.gallery,
+    product.photos,
+    product.media,
+    product.image,
+    product.productImage,
+    product.imageUrl,
+    product.image_url,
+    product.thumbnail,
+    product.mainImage,
+    product.featuredImage,
+    product.coverImage,
+  ];
+  const result: string[] = [];
+  const collect = (value: any, depth = 0) => {
+    if (!value || depth > 6 || result.length >= 12) return;
+    if (typeof value === "string") {
+      const url = findImage(value);
+      if (url && !result.includes(url)) result.push(url);
+      return;
+    }
+    if (Array.isArray(value)) {
+      value.forEach((entry) => collect(entry, depth + 1));
+      return;
+    }
+    if (typeof value === "object") {
+      const keys = [
+        "secure_url",
+        "secureUrl",
+        "url",
+        "uri",
+        "imageUrl",
+        "image_url",
+        "src",
+        "path",
+        "original",
+        "large",
+        "medium",
+        "thumbnail",
+        "image",
+        "publicUrl",
+        "downloadURL",
+      ];
+      keys.forEach((key) => {
+        if (value[key] != null) collect(value[key], depth + 1);
+      });
+      Object.entries(value).forEach(([key, nested]) => {
+        if (
+          /image|photo|picture|gallery|media|asset/i.test(key) &&
+          !keys.includes(key)
+        )
+          collect(nested, depth + 1);
+      });
+    }
+  };
+  candidates.forEach(collect);
+  const fallback = getProductImage(product);
+  if (fallback && !result.includes(fallback)) result.unshift(fallback);
+  return result;
 }
 
 function getCategoryImage(category: Category): string {
@@ -543,26 +608,76 @@ function BrandLogo({
   );
 }
 
-function ProductImage({ uri }: { uri: string }) {
-  const [failed, setFailed] = useState(false);
-  if (!uri || failed) {
-    return (
-      <View style={styles.imageFallback}>
-        <View style={styles.fallbackGlow}>
-          <Ionicons name="image-outline" size={38} color="#7774C9" />
-        </View>
-        <Text style={styles.fallbackTitle}>Image unavailable</Text>
-        <Text style={styles.fallbackSubtitle}>Product preview coming soon</Text>
-      </View>
-    );
-  }
+function ProductImageCarousel({
+  uris,
+  onPress,
+}: {
+  uris: string[];
+  onPress: () => void;
+}) {
+  const [width, setWidth] = useState(0);
+  const [activeIndex, setActiveIndex] = useState(0);
+  const [failedUris, setFailedUris] = useState<string[]>([]);
+  const validUris = uris.filter((uri) => uri && !failedUris.includes(uri));
+  const displayUris = validUris.length ? validUris : [];
   return (
-    <Image
-      source={{ uri }}
-      style={styles.productImage}
-      resizeMode="contain"
-      onError={() => setFailed(true)}
-    />
+    <View
+      style={styles.imageCarouselContainer}
+      onLayout={(event) => setWidth(event.nativeEvent.layout.width)}
+    >
+      {displayUris.length ? (
+        <ScrollView
+          horizontal
+          pagingEnabled
+          nestedScrollEnabled
+          showsHorizontalScrollIndicator={false}
+          scrollEventThrottle={16}
+          onMomentumScrollEnd={(event) => {
+            if (width > 0)
+              setActiveIndex(
+                Math.round(event.nativeEvent.contentOffset.x / width),
+              );
+          }}
+          contentContainerStyle={styles.imageCarouselContent}
+        >
+          {displayUris.map((uri, index) => (
+            <Pressable
+              key={`${uri}-${index}`}
+              onPress={onPress}
+              style={{ width: width || "100%", height: "100%" }}
+            >
+              <Image
+                source={{ uri }}
+                style={styles.productImage}
+                resizeMode="contain"
+                onError={() =>
+                  setFailedUris((current) =>
+                    current.includes(uri) ? current : [...current, uri],
+                  )
+                }
+              />
+            </Pressable>
+          ))}
+        </ScrollView>
+      ) : (
+        <View style={styles.imageFallback}>
+          <View style={styles.fallbackGlow}>
+            <Ionicons name="image-outline" size={38} color="#7774C9" />
+          </View>
+          <Text style={styles.fallbackTitle}>Image unavailable</Text>
+          <Text style={styles.fallbackSubtitle}>
+            Product preview coming soon
+          </Text>
+        </View>
+      )}
+      {displayUris.length > 1 ? (
+        <View pointerEvents="none" style={styles.carouselCounter}>
+          <Text style={styles.carouselCounterText}>
+            {activeIndex + 1}/{displayUris.length}
+          </Text>
+        </View>
+      ) : null}
+    </View>
   );
 }
 
@@ -682,6 +797,7 @@ function ProductCard({
   const mrp = getMrp(product);
   const discount = getDiscount(product);
   const image = getProductImage(product);
+  const images = getProductImages(product);
   const rating = asNumber(
     product.averageRating ??
       product.average_rating ??
@@ -707,9 +823,10 @@ function ProductCard({
   return (
     <View style={styles.productCard}>
       <View style={styles.productImageWrap}>
-        <Pressable style={StyleSheet.absoluteFill} onPress={onPress}>
-          <ProductImage uri={image} />
-        </Pressable>
+        <ProductImageCarousel
+          uris={images.length ? images : image ? [image] : []}
+          onPress={onPress}
+        />
         {discount > 0 ? (
           <View style={styles.discountBadge}>
             <Text style={styles.discountText}>{discount}% OFF</Text>
@@ -814,7 +931,7 @@ function ProductCard({
               accessibilityLabel="Add to cart"
               hitSlop={6}
             >
-              <Ionicons name="add" size={19} color="#FFFFFF" />
+              <Text style={styles.priceAddButtonText}>ADD</Text>
             </Pressable>
           )}
         </View>
@@ -922,6 +1039,9 @@ export default function CategoriesScreen() {
   const [refreshing, setRefreshing] = useState(false);
   const [cartCount, setCartCount] = useState(0);
   const [cartPreviewImages, setCartPreviewImages] = useState<string[]>([]);
+  const [variantModalProduct, setVariantModalProduct] =
+    useState<Product | null>(null);
+  const [selectedVariantIndex, setSelectedVariantIndex] = useState(0);
   const reduceMotion = false;
   const [cartQuantities, setCartQuantities] = useState<Record<string, number>>(
     {},
@@ -1075,7 +1195,10 @@ export default function CategoriesScreen() {
         .catch(() => undefined)
         .then(action)
         .catch((e: any) => {
-          console.log("CART ACTION ERROR:", e?.response?.data || e?.message || e);
+          console.log(
+            "CART ACTION ERROR:",
+            e?.response?.data || e?.message || e,
+          );
           showToast(
             e?.response?.data?.message ||
               e?.message ||
@@ -1141,24 +1264,57 @@ export default function CategoriesScreen() {
   }, [hasAuthToken, router]);
 
   const handleAddToCart = useCallback(
-    async (product: Product) => {
+    async (product: Product, variant?: any) => {
       if (!(await requireLogin())) return;
       const id = String(product._id || product.id || "");
       if (!id) return;
-      const variantSku = product.variants?.[0]?.sku || "";
+      const variantSku =
+        variant?.sku || variant?.SKU || variant?.variantSku || "";
       const image = getProductImage(product);
       applyOptimisticCartDelta(id, 1, image);
       enqueueCartAction(id, () =>
-        addToCart({
-          productId: id,
-          variantSku,
-          quantity: 1,
-          image,
-        }),
+        addToCart({ productId: id, variantSku, quantity: 1, image }),
       );
     },
     [requireLogin, applyOptimisticCartDelta, enqueueCartAction],
   );
+
+  const openVariantPicker = (product: Product) => {
+    const variants = Array.isArray(product.variants) ? product.variants : [];
+    // Always open the variant picker when at least one variant exists,
+    // including products with only a single available option.
+    if (variants.length >= 1) {
+      setSelectedVariantIndex(0);
+      setVariantModalProduct(product);
+      return;
+    }
+    // Products without variants can still be added directly.
+    void handleAddToCart(product);
+  };
+
+  const confirmSelectedVariant = () => {
+    if (!variantModalProduct) return;
+    const variants = Array.isArray(variantModalProduct.variants)
+      ? variantModalProduct.variants
+      : [];
+    const variant = variants[selectedVariantIndex] || variants[0];
+    setVariantModalProduct(null);
+    void handleAddToCart(variantModalProduct, variant);
+  };
+
+  const variantLabel = (variant: any, index: number) => {
+    const value =
+      variant?.label ||
+      variant?.name ||
+      variant?.title ||
+      variant?.size ||
+      variant?.weight ||
+      variant?.packSize ||
+      variant?.unit ||
+      variant?.quantity ||
+      variant?.value;
+    return value != null ? String(value) : `Option ${index + 1}`;
+  };
 
   const changeCartQuantity = useCallback(
     async (product: Product, direction: "increase" | "decrease") => {
@@ -1189,7 +1345,9 @@ export default function CategoriesScreen() {
       // Update the heart immediately; network work is queued per product.
       setWishlistIds((current) =>
         shouldAdd
-          ? current.includes(id) ? current : [...current, id]
+          ? current.includes(id)
+            ? current
+            : [...current, id]
           : current.filter((value) => value !== id),
       );
 
@@ -1198,17 +1356,23 @@ export default function CategoriesScreen() {
         .catch(() => undefined)
         .then(() => (shouldAdd ? addToWishlist(id) : removeFromWishlist(id)))
         .catch((e: any) => {
-          console.log("WISHLIST ACTION ERROR:", e?.response?.data || e?.message || e);
+          console.log(
+            "WISHLIST ACTION ERROR:",
+            e?.response?.data || e?.message || e,
+          );
           showToast(
             e?.response?.status === 401
               ? "Please log in to use your wishlist."
-              : e?.response?.data?.message || e?.message || "Couldn't update wishlist.",
+              : e?.response?.data?.message ||
+                  e?.message ||
+                  "Couldn't update wishlist.",
           );
           // Reconcile after failure rather than leaving the optimistic heart incorrect.
           void syncWishlist();
         })
         .finally(() => {
-          if (wishlistQueues.current[id] === next) delete wishlistQueues.current[id];
+          if (wishlistQueues.current[id] === next)
+            delete wishlistQueues.current[id];
         });
       wishlistQueues.current[id] = next;
     },
@@ -1385,8 +1549,10 @@ export default function CategoriesScreen() {
     selectedThemeIndex >= 0
       ? selectedThemeIndex
       : stableCategoryHash % categoryThemePalette.length;
+  // All Products uses the same Odikart indigo accent as the Home screen.
+  // Individual categories keep their existing dynamic theme colors.
   const categoryAccent = isAllProducts
-    ? "#312E81"
+    ? "#4F46E5"
     : categoryThemePalette[resolvedThemeIndex];
 
   // Load subcategories for the active category. The category page API is
@@ -2074,7 +2240,7 @@ export default function CategoriesScreen() {
                   quantity={
                     cartQuantities[String(item._id || item.id || "")] || 0
                   }
-                  onAdd={() => handleAddToCart(item)}
+                  onAdd={() => openVariantPicker(item)}
                   onIncrease={() => changeCartQuantity(item, "increase")}
                   onDecrease={() => changeCartQuantity(item, "decrease")}
                 />
@@ -2113,6 +2279,156 @@ export default function CategoriesScreen() {
           )}
         </View>
       </View>
+      <Modal
+        visible={!!variantModalProduct}
+        transparent
+        animationType="slide"
+        statusBarTranslucent
+        onRequestClose={() => setVariantModalProduct(null)}
+      >
+        <View style={styles.variantModalBackdrop}>
+          <Pressable
+            style={StyleSheet.absoluteFill}
+            onPress={() => setVariantModalProduct(null)}
+          />
+          <View style={styles.variantModalCloseFloatWrap}>
+            <Pressable
+              onPress={() => setVariantModalProduct(null)}
+              hitSlop={10}
+              style={styles.variantModalCloseFloat}
+            >
+              <Ionicons name="close" size={24} color="#172033" />
+            </Pressable>
+          </View>
+          <View style={styles.variantModalSheet}>
+            <View style={styles.variantModalHandle} />
+            <View style={styles.variantModalHeader}>
+              <View style={{ flex: 1 }}>
+                <Text style={styles.variantModalTitle}>Choose your option</Text>
+                <Text style={styles.variantModalSubtitle}>
+                  Select the size or pack you want
+                </Text>
+              </View>
+            </View>
+            {variantModalProduct ? (
+              <View style={styles.variantProductRow}>
+                <Image
+                  source={{ uri: getProductImage(variantModalProduct) }}
+                  style={styles.variantProductImage}
+                  resizeMode="contain"
+                />
+                <View style={{ flex: 1 }}>
+                  <Text style={styles.variantProductName} numberOfLines={2}>
+                    {getProductName(variantModalProduct)}
+                  </Text>
+                  <Text style={styles.variantProductPrice}>
+                    Starting from ₹
+                    {getSellingPrice(variantModalProduct).toLocaleString(
+                      "en-IN",
+                    )}
+                  </Text>
+                </View>
+              </View>
+            ) : null}
+            <Text style={styles.variantChooseLabel}>AVAILABLE OPTIONS</Text>
+            <ScrollView
+              style={styles.variantOptionsScroll}
+              showsVerticalScrollIndicator={false}
+            >
+              <View style={styles.variantOptionsWrap}>
+                {(variantModalProduct?.variants || []).map(
+                  (variant: any, index: number) => {
+                    const selected = selectedVariantIndex === index;
+                    const variantPrice = firstPrice([
+                      variant?.salePrice,
+                      variant?.sellingPrice,
+                      variant?.discountedPrice,
+                      variant?.price,
+                      variant?.pricing?.price,
+                    ]);
+                    const sku = String(variant?.sku || variant?.SKU || "");
+                    const stock = variant?.stock ?? variant?.quantity;
+                    const stockKnown = stock !== undefined && stock !== null;
+                    const soldOut = stockKnown && Number(stock) <= 0;
+                    return (
+                      <Pressable
+                        key={String(variant?.sku || variant?.id || index)}
+                        onPress={() =>
+                          !soldOut && setSelectedVariantIndex(index)
+                        }
+                        style={[
+                          styles.variantOption,
+                          selected && {
+                            borderColor: categoryAccent,
+                            backgroundColor: `${categoryAccent}10`,
+                          },
+                          soldOut && styles.variantOptionSoldOut,
+                        ]}
+                      >
+                        <View
+                          style={[
+                            styles.variantRadio,
+                            selected && { borderColor: categoryAccent },
+                          ]}
+                        >
+                          {selected ? (
+                            <View
+                              style={[
+                                styles.variantRadioDot,
+                                { backgroundColor: categoryAccent },
+                              ]}
+                            />
+                          ) : null}
+                        </View>
+                        <View style={{ flex: 1 }}>
+                          <Text
+                            style={[
+                              styles.variantOptionName,
+                              selected && { color: categoryAccent },
+                            ]}
+                          >
+                            {variantLabel(variant, index)}
+                          </Text>
+                          <Text style={styles.variantOptionMeta}>
+                            {sku ? `SKU: ${sku}` : "Standard option"}
+                            {stockKnown
+                              ? ` · ${soldOut ? "Out of stock" : `${stock} available`}`
+                              : ""}
+                          </Text>
+                        </View>
+                        <View style={{ alignItems: "flex-end" }}>
+                          {variantPrice > 0 ? (
+                            <Text style={styles.variantOptionPrice}>
+                              ₹{variantPrice.toLocaleString("en-IN")}
+                            </Text>
+                          ) : null}
+                          {soldOut ? (
+                            <Text style={styles.variantSoldOutText}>
+                              Sold out
+                            </Text>
+                          ) : null}
+                        </View>
+                      </Pressable>
+                    );
+                  },
+                )}
+              </View>
+            </ScrollView>
+            <Pressable
+              style={[
+                styles.variantConfirmButton,
+                { backgroundColor: categoryAccent },
+              ]}
+              onPress={confirmSelectedVariant}
+            >
+              <Ionicons name="cart-outline" size={19} color="#FFFFFF" />
+              <Text style={styles.variantConfirmText}>ADD TO CART</Text>
+              <Ionicons name="arrow-forward" size={18} color="#FFFFFF" />
+            </Pressable>
+          </View>
+        </View>
+      </Modal>
+
       <FloatingViewCart
         itemCount={cartCount}
         previewImages={cartPreviewImages}
@@ -2481,7 +2797,144 @@ const styles = StyleSheet.create({
   brandFilterChipActive: { backgroundColor: "#283F98", borderColor: "#283F98" },
   brandFilterChipText: { color: "#566277", fontSize: 10, fontWeight: "800" },
   brandFilterChipTextActive: { color: "#FFFFFF" },
-  productListContent: { paddingBottom: 35, flexGrow: 1 },
+  variantModalBackdrop: {
+    flex: 1,
+    justifyContent: "flex-end",
+    backgroundColor: "rgba(12,18,35,0.50)",
+  },
+  variantModalCloseFloatWrap: {
+    alignItems: "center",
+    marginBottom: 12,
+    zIndex: 5,
+    elevation: 5,
+  },
+  variantModalCloseFloat: {
+    width: 46,
+    height: 46,
+    borderRadius: 23,
+    backgroundColor: "#FFFFFF",
+    alignItems: "center",
+    justifyContent: "center",
+    shadowColor: "#000000",
+    shadowOffset: { width: 0, height: 3 },
+    shadowOpacity: 0.15,
+    shadowRadius: 8,
+    elevation: 6,
+  },
+  variantModalSheet: {
+    backgroundColor: "#FFFFFF",
+    borderTopLeftRadius: 28,
+    borderTopRightRadius: 28,
+    paddingHorizontal: 20,
+    paddingTop: 12,
+    paddingBottom: 26,
+    maxHeight: "82%",
+  },
+  variantModalHandle: {
+    alignSelf: "center",
+    width: 42,
+    height: 5,
+    borderRadius: 5,
+    backgroundColor: "#D9DDE7",
+    marginBottom: 15,
+  },
+  variantModalHeader: {
+    flexDirection: "row",
+    alignItems: "center",
+    marginBottom: 14,
+  },
+  variantModalTitle: { fontSize: 19, fontWeight: "900", color: "#182238" },
+  variantModalSubtitle: {
+    color: "#7D8798",
+    fontSize: 12,
+    fontWeight: "600",
+    marginTop: 4,
+  },
+  variantProductRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 12,
+    padding: 12,
+    borderRadius: 18,
+    backgroundColor: "#F7F8FC",
+    marginBottom: 18,
+  },
+  variantProductImage: {
+    width: 76,
+    height: 76,
+    backgroundColor: "#FFFFFF",
+    borderRadius: 14,
+  },
+  variantProductName: { color: "#202B42", fontSize: 14, fontWeight: "800" },
+  variantProductPrice: {
+    color: "#111827",
+    fontSize: 16,
+    fontWeight: "900",
+    marginTop: 6,
+  },
+  variantChooseLabel: {
+    color: "#647084",
+    fontSize: 10,
+    fontWeight: "900",
+    letterSpacing: 1,
+    marginBottom: 10,
+  },
+  variantOptionsScroll: { maxHeight: 310 },
+  variantOptionsWrap: { gap: 9, marginBottom: 12 },
+  variantOption: {
+    flexDirection: "row",
+    alignItems: "center",
+    borderWidth: 1.5,
+    borderColor: "#E7EAF1",
+    borderRadius: 15,
+    paddingHorizontal: 13,
+    paddingVertical: 13,
+    gap: 10,
+  },
+  variantOptionSoldOut: { opacity: 0.5 },
+  variantRadio: {
+    width: 19,
+    height: 19,
+    borderRadius: 10,
+    borderWidth: 1.5,
+    borderColor: "#CBD2DF",
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  variantRadioDot: { width: 9, height: 9, borderRadius: 5 },
+  variantOptionName: { color: "#344054", fontSize: 13, fontWeight: "800" },
+  variantOptionMeta: {
+    color: "#8993A5",
+    fontSize: 10,
+    fontWeight: "600",
+    marginTop: 4,
+  },
+  variantOptionPrice: { color: "#172033", fontSize: 14, fontWeight: "900" },
+  variantSoldOutText: {
+    color: "#D14343",
+    fontSize: 10,
+    fontWeight: "800",
+    marginTop: 3,
+  },
+  variantConfirmButton: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 10,
+    borderRadius: 16,
+    paddingVertical: 15,
+    marginTop: 8,
+  },
+  variantConfirmText: {
+    color: "#FFFFFF",
+    fontSize: 13,
+    fontWeight: "900",
+    letterSpacing: 0.3,
+  },
+  productListContent: {
+    paddingBottom: 90,
+    paddingHorizontal: 6,
+  },
   productRow: { gap: 8, marginBottom: 9 },
   productCard: {
     position: "relative",
@@ -2523,6 +2976,23 @@ const styles = StyleSheet.create({
     overflow: "hidden",
     alignItems: "center",
     justifyContent: "center",
+  },
+  imageCarouselContainer: { width: "100%", height: "100%", overflow: "hidden" },
+  imageCarouselContent: { alignItems: "stretch" },
+  carouselCounter: {
+    position: "absolute",
+    bottom: 7,
+    right: 7,
+    paddingHorizontal: 8,
+    paddingVertical: 4,
+    borderRadius: 12,
+    backgroundColor: "rgba(20,24,38,0.55)",
+  },
+  carouselCounterText: {
+    color: "#FFFFFF",
+    fontSize: 10,
+    fontWeight: "800",
+    letterSpacing: 0.2,
   },
   productImage: { width: "100%", height: "100%" },
   imageFallback: {
@@ -2646,7 +3116,8 @@ const styles = StyleSheet.create({
   stockText: { color: "#16865B", fontSize: 9, fontWeight: "700" },
   outOfStock: { color: "#D14343" },
   priceAddButton: {
-    width: 34,
+    minWidth: 44,
+    paddingHorizontal: 8,
     height: 32,
     flexShrink: 0,
     borderRadius: 10,
@@ -2658,6 +3129,12 @@ const styles = StyleSheet.create({
     shadowOpacity: 0.22,
     shadowRadius: 5,
     shadowOffset: { width: 0, height: 2 },
+  },
+  priceAddButtonText: {
+    color: "#FFFFFF",
+    fontSize: 11,
+    fontWeight: "900",
+    letterSpacing: 0.3,
   },
   priceQuantityStepper: {
     height: 32,

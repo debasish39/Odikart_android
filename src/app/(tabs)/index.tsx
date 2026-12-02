@@ -6,6 +6,7 @@ import { LinearGradient } from "expo-linear-gradient"; // npx expo install expo-
 import * as Location from "expo-location";
 import * as Notifications from "expo-notifications";
 import { router, useFocusEffect } from "expo-router";
+import { VideoView, useVideoPlayer } from "expo-video";
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import {
   AccessibilityInfo,
@@ -48,7 +49,6 @@ import {
   useSafeAreaInsets,
 } from "react-native-safe-area-context";
 import Share from "react-native-share";
-import { VideoView, useVideoPlayer } from "expo-video";
 
 // Animate the compact-header layout changes on Android as well as iOS.
 if (
@@ -97,8 +97,16 @@ const CachedImage = React.memo(function CachedImage({
 });
 
 const ProductVideoSlide = React.memo(function ProductVideoSlide({
-  uri, active, width, height,
-}: { uri: string; active: boolean; width: number; height: number }) {
+  uri,
+  active,
+  width,
+  height,
+}: {
+  uri: string;
+  active: boolean;
+  width: number;
+  height: number;
+}) {
   const player = useVideoPlayer(uri, (instance) => {
     instance.loop = true;
     instance.muted = true;
@@ -108,13 +116,25 @@ const ProductVideoSlide = React.memo(function ProductVideoSlide({
     else player.pause();
   }, [active, player]);
   return (
-    <View style={{ width, height, backgroundColor: "#111", justifyContent: "center" }}>
-      <VideoView player={player} style={{ width, height }} contentFit="contain"
-        nativeControls={false} allowsFullscreen={false} allowsPictureInPicture={false} />
+    <View
+      style={{
+        width,
+        height,
+        backgroundColor: "#111",
+        justifyContent: "center",
+      }}
+    >
+      <VideoView
+        player={player}
+        style={{ width, height }}
+        contentFit="contain"
+        nativeControls={false}
+        allowsFullscreen={false}
+        allowsPictureInPicture={false}
+      />
     </View>
   );
 });
-
 
 import { getMyAddresses, type Address } from "../../api/address";
 import api from "../../api/api";
@@ -177,7 +197,7 @@ const GUTTER = 16;
 const GRID_GAP = 12;
 const SHELF_CARD_W = 164;
 // Category banners are reused instantly when shoppers revisit a category.
-const categoryBannerMemoryCache = new Map<string, HomeBanner[]>;
+const categoryBannerMemoryCache = new Map<string, HomeBanner[]>();
 const categoryBannerStorageKey = (categoryId: string) =>
   `odikart:category-banner:${categoryId}:v1`;
 
@@ -250,7 +270,13 @@ type Product = {
   netWeight?: string;
   unit?: string;
   variants?: Variant[];
-  media?: { thumbnail?: string; images?: string[]; videos?: any[]; video?: any; videoUrl?: any };
+  media?: {
+    thumbnail?: string;
+    images?: string[];
+    videos?: any[];
+    video?: any;
+    videoUrl?: any;
+  };
   video?: any;
   videoUrl?: any;
   videos?: any[];
@@ -282,7 +308,6 @@ const getCategoryImageUrl = (value: Category["image"]): string | undefined => {
   return /^https?:\/\//i.test(url) ? url : undefined;
 };
 
-
 function CategoryHomeTile({
   category,
   index,
@@ -308,9 +333,9 @@ function CategoryHomeTile({
   const tapGesture = Gesture.Tap()
     .maxDuration(350)
     .onBegin(() => {
-      tileScale.value = withSpring(0.96, {
-        damping: 16,
-        stiffness: 260,
+      tileScale.value = withSpring(0.93, {
+        damping: 14,
+        stiffness: 300,
       });
     })
     .onFinalize(() => {
@@ -387,7 +412,6 @@ function CategoryHomeTile({
   );
 }
 
-
 type SubCategory = {
   _id: string;
   name: string;
@@ -438,11 +462,27 @@ const productImages = (p: Product) =>
 // Read video URLs from common product/media shapes, keeping image-only products compatible.
 const productVideos = (p: Product): string[] => {
   const raw: any = p;
-  const asArray = (value: any) => value == null ? [] : Array.isArray(value) ? value : [value];
-  const candidates = [raw.videoUrl, raw.video, raw.media?.video, raw.media?.videoUrl,
-    ...asArray(raw.videos), ...asArray(raw.media?.videos)];
-  const urls = candidates.map((v: any) => typeof v === "string" ? v : v?.url || v?.secure_url || v?.uri);
-  return Array.from(new Set(urls.filter((u: any): u is string => typeof u === "string" && /^https?:\/\//i.test(u.trim()))));
+  const asArray = (value: any) =>
+    value == null ? [] : Array.isArray(value) ? value : [value];
+  const candidates = [
+    raw.videoUrl,
+    raw.video,
+    raw.media?.video,
+    raw.media?.videoUrl,
+    ...asArray(raw.videos),
+    ...asArray(raw.media?.videos),
+  ];
+  const urls = candidates.map((v: any) =>
+    typeof v === "string" ? v : v?.url || v?.secure_url || v?.uri,
+  );
+  return Array.from(
+    new Set(
+      urls.filter(
+        (u: any): u is string =>
+          typeof u === "string" && /^https?:\/\//i.test(u.trim()),
+      ),
+    ),
+  );
 };
 const productGalleryMedia = (p: Product) => [
   ...productImages(p).map((uri) => ({ type: "image" as const, uri })),
@@ -600,6 +640,24 @@ function ShineLayer({
 }
 
 function Toast({ toast }: { toast: ToastState }) {
+  const toastProgress = useRef(new Animated.Value(0)).current;
+  useEffect(() => {
+    if (toast.visible) {
+      toastProgress.setValue(0);
+      Animated.spring(toastProgress, {
+        toValue: 1,
+        speed: 18,
+        bounciness: 7,
+        useNativeDriver: true,
+      }).start();
+    } else {
+      Animated.timing(toastProgress, {
+        toValue: 0,
+        duration: 140,
+        useNativeDriver: true,
+      }).start();
+    }
+  }, [toast.visible, toast.message, toastProgress]);
   if (!toast.visible) return null;
   const icon =
     toast.type === "success"
@@ -614,9 +672,28 @@ function Toast({ toast }: { toast: ToastState }) {
         ? "#F87171"
         : "#A5B4FC";
   return (
-    <View
+    <Animated.View
       pointerEvents="none"
-      style={s.toastWrap}
+      style={[
+        s.toastWrap,
+        {
+          opacity: toastProgress,
+          transform: [
+            {
+              translateY: toastProgress.interpolate({
+                inputRange: [0, 1],
+                outputRange: [22, 0],
+              }),
+            },
+            {
+              scale: toastProgress.interpolate({
+                inputRange: [0, 1],
+                outputRange: [0.96, 1],
+              }),
+            },
+          ],
+        },
+      ]}
       accessibilityLiveRegion="polite"
     >
       <View style={s.toast}>
@@ -625,7 +702,7 @@ function Toast({ toast }: { toast: ToastState }) {
           {toast.message}
         </Text>
       </View>
-    </View>
+    </Animated.View>
   );
 }
 
@@ -762,9 +839,9 @@ function HomeSkeleton({
   const bannerHeight = Math.min(310, Math.max(250, Math.round(width * 0.49)));
 
   return (
-    <View style={{ flex: 1, backgroundColor: "#312E81" }}>
+    <View style={{ flex: 1, backgroundColor: "#4F46E5" }}>
       <SafeAreaView
-        style={[s.root, { backgroundColor: "#312E81" }]}
+        style={[s.root, { backgroundColor: "#4F46E5" }]}
         edges={["top", "left", "right"]}
       >
         <ScrollView
@@ -779,7 +856,7 @@ function HomeSkeleton({
           <View
             style={[
               s.headerHero,
-              { paddingTop: 8, paddingBottom: 15, backgroundColor: "#312E81" },
+              { paddingTop: 8, paddingBottom: 15, backgroundColor: "#4F46E5" },
             ]}
           >
             <View
@@ -1120,7 +1197,10 @@ const ProductCard = React.memo(function ProductCard(p: CardProps) {
 
   const goToCardImage = useCallback(
     (nextIndex: number) => {
-      const safeIndex = Math.max(0, Math.min(nextIndex, galleryMedia.length - 1));
+      const safeIndex = Math.max(
+        0,
+        Math.min(nextIndex, galleryMedia.length - 1),
+      );
       cardGalleryRef.current?.scrollTo({
         x: safeIndex * imageSize,
         y: 0,
@@ -1207,10 +1287,10 @@ const ProductCard = React.memo(function ProductCard(p: CardProps) {
 
   return (
     <Reanimated.View
-      entering={FadeInDown.delay(Math.min(Math.max(p.index, 0), 6) * 42)
-        .duration(360)
+      entering={FadeInDown.delay(Math.min(Math.max(p.index, 0), 8) * 55)
+        .duration(430)
         .springify()
-        .damping(18)}
+        .damping(17)}
       style={[{ width: p.width }, cardAnimatedStyle]}
     >
       <Pressable
@@ -1251,17 +1331,15 @@ const ProductCard = React.memo(function ProductCard(p: CardProps) {
               key={`${product._id}-gallery-${galleryMedia.length}`}
               horizontal
               pagingEnabled
-              snapToInterval={imageSize}
-              snapToAlignment="start"
-              decelerationRate="fast"
               directionalLockEnabled
               nestedScrollEnabled
               scrollEnabled={galleryMedia.length > 1}
+              decelerationRate="fast"
+              disableIntervalMomentum
               bounces={false}
               overScrollMode="never"
               showsHorizontalScrollIndicator={false}
-              // Avoid state updates on every scroll frame; update the indicator only
-              // after the swipe settles for smoother image paging.
+              scrollEventThrottle={16}
               onMomentumScrollEnd={(event) =>
                 updateActiveImage(event.nativeEvent.contentOffset.x)
               }
@@ -1273,14 +1351,28 @@ const ProductCard = React.memo(function ProductCard(p: CardProps) {
               {galleryMedia.map((media, index) => (
                 <View
                   key={`${product._id}-card-media-${index}`}
-                  style={{ width: imageSize, height: imageHeight, alignItems: "center", justifyContent: "center" }}
+                  style={{
+                    width: imageSize,
+                    height: imageHeight,
+                    alignItems: "center",
+                    justifyContent: "center",
+                  }}
                 >
                   {media.type === "video" ? (
-                    <ProductVideoSlide uri={media.uri} active={activeImageIndex === index} width={imageSize} height={imageHeight} />
+                    <ProductVideoSlide
+                      uri={media.uri}
+                      active={activeImageIndex === index}
+                      width={imageSize}
+                      height={imageHeight}
+                    />
                   ) : (
                     <CachedImage
                       source={{ uri: media.uri }}
-                      style={[s.cardImage, { width: imageSize, height: imageHeight }, out && { opacity: 0.45 }]}
+                      style={[
+                        s.cardImage,
+                        { width: imageSize, height: imageHeight },
+                        out && { opacity: 0.45 },
+                      ]}
                       resizeMode="contain"
                       priority={index === 0 ? "high" : "normal"}
                       transition={80}
@@ -1412,57 +1504,65 @@ const ProductCard = React.memo(function ProductCard(p: CardProps) {
                 <Text style={s.outText}>Sold out</Text>
               </View>
             ) : p.quantity > 0 ? (
-              <LinearGradient
-                colors={[categoryAccent, categoryAccent, categoryAccent]}
-                start={{ x: 0, y: 0.5 }}
-                end={{ x: 1, y: 0.5 }}
-                style={s.stepper}
+              <Reanimated.View
+                entering={FadeInDown.duration(320).springify().damping(16)}
               >
-                <Pressable
-                  hitSlop={6}
-                  onPress={(e) => {
-                    e.stopPropagation?.();
-                    p.onDecrease();
-                  }}
-                  style={s.stepBtn}
-                  accessibilityLabel="Decrease quantity"
+                <LinearGradient
+                  colors={[categoryAccent, categoryAccent, categoryAccent]}
+                  start={{ x: 0, y: 0.5 }}
+                  end={{ x: 1, y: 0.5 }}
+                  style={s.stepper}
                 >
-                  <Ionicons name="remove" size={15} color="#fff" />
-                </Pressable>
-                <Text style={s.stepQty}>{p.quantity}</Text>
-                <Pressable
-                  hitSlop={6}
-                  onPress={(e) => {
-                    e.stopPropagation?.();
-                    p.onIncrease();
-                  }}
-                  style={s.stepBtn}
-                  accessibilityLabel="Increase quantity"
-                >
-                  <Ionicons name="add" size={15} color="#fff" />
-                </Pressable>
-              </LinearGradient>
-            ) : (
-              <Pressable
-                onPress={(e) => {
-                  e.stopPropagation?.();
-                  animateAddToCart();
-                }}
-                accessibilityLabel={`Add ${product.title} to cart`}
-                style={({ pressed }) => [pressed && { opacity: 0.88 }]}
-              >
-                <Animated.View style={{ transform: [{ scale: addPop }] }}>
-                  <LinearGradient
-                    colors={[categoryAccent, categoryAccent, categoryAccent]}
-                    locations={[0, 0.52, 1]}
-                    start={{ x: 0, y: 0.5 }}
-                    end={{ x: 1, y: 0.5 }}
-                    style={s.addBtn}
+                  <Pressable
+                    hitSlop={6}
+                    onPress={(e) => {
+                      e.stopPropagation?.();
+                      p.onDecrease();
+                    }}
+                    style={s.stepBtn}
+                    accessibilityLabel="Decrease quantity"
                   >
-                    <Text style={s.addBtnText}>ADD</Text>
-                  </LinearGradient>
-                </Animated.View>
-              </Pressable>
+                    <Ionicons name="remove" size={15} color="#fff" />
+                  </Pressable>
+                  <Text style={s.stepQty}>{p.quantity}</Text>
+                  <Pressable
+                    hitSlop={6}
+                    onPress={(e) => {
+                      e.stopPropagation?.();
+                      p.onIncrease();
+                    }}
+                    style={s.stepBtn}
+                    accessibilityLabel="Increase quantity"
+                  >
+                    <Ionicons name="add" size={15} color="#fff" />
+                  </Pressable>
+                </LinearGradient>
+              </Reanimated.View>
+            ) : (
+              <Reanimated.View
+                entering={FadeInDown.duration(320).springify().damping(16)}
+              >
+                <Pressable
+                  onPress={(e) => {
+                    e.stopPropagation?.();
+                    animateAddToCart();
+                  }}
+                  accessibilityLabel={`Add ${product.title} to cart`}
+                  style={({ pressed }) => [pressed && { opacity: 0.88 }]}
+                >
+                  <Animated.View style={{ transform: [{ scale: addPop }] }}>
+                    <LinearGradient
+                      colors={[categoryAccent, categoryAccent, categoryAccent]}
+                      locations={[0, 0.52, 1]}
+                      start={{ x: 0, y: 0.5 }}
+                      end={{ x: 1, y: 0.5 }}
+                      style={s.addBtn}
+                    >
+                      <Text style={s.addBtnText}>ADD</Text>
+                    </LinearGradient>
+                  </Animated.View>
+                </Pressable>
+              </Reanimated.View>
             )}
           </View>
         </View>
@@ -1635,31 +1735,23 @@ export default function HomeScreen() {
   const categoryHeaderPalette = [
     "#2563EB", // blue
     "#16A34A", // green
-    "#DB2777", // pink
-    "#EA580C", // orange
-    "#9333EA", // purple
     "#0891B2", // cyan
     "#0D9488", // teal
-    "#D97706", // amber
     "#DC2626", // red
-    "#4F46E5", // indigo
+    "#312E81",
     "#65A30D", // lime
-    "#C026D3", // fuchsia
     "#0284C7", // sky
-    "#B45309", // dark amber
-    "#475569", // slate
     "#059669", // emerald
-    "#7C3AED", // violet
     "#BE123C", // rose
   ];
   const activeCategoryIndex = categories.findIndex(
     (category) => String(category._id) === selectedCategory,
   );
-  // All always uses Odikart brand indigo. Each backend category receives a
+  // All always uses a clear indigo accent. Each backend category receives a
   // different color by index; the palette only repeats after 18 categories.
   const animatedHeaderBackground =
     selectedCategory === "All" || activeCategoryIndex < 0
-      ? "#312E81"
+      ? "#4F46E5"
       : categoryHeaderPalette[
           activeCategoryIndex % categoryHeaderPalette.length
         ];
@@ -2237,13 +2329,22 @@ export default function HomeScreen() {
       const memoryCached = categoryBannerMemoryCache.get(categoryId);
       if (memoryCached?.length) {
         setCategoryBanners(memoryCached);
-        void ExpoImage.prefetch(memoryCached.map((banner) => banner.imageUrl!).filter(Boolean));
+        void ExpoImage.prefetch(
+          memoryCached.map((banner) => banner.imageUrl!).filter(Boolean),
+        );
       } else {
-        void readHomeCache<HomeBanner[]>(categoryBannerStorageKey(categoryId)).then((diskCached) => {
-          if (!isCurrent || !Array.isArray(diskCached) || !diskCached.length) return;
+        void readHomeCache<HomeBanner[]>(
+          categoryBannerStorageKey(categoryId),
+        ).then((diskCached) => {
+          if (!isCurrent || !Array.isArray(diskCached) || !diskCached.length)
+            return;
           categoryBannerMemoryCache.set(categoryId, diskCached);
-          setCategoryBanners((current) => current.length ? current : diskCached);
-          void ExpoImage.prefetch(diskCached.map((banner) => banner.imageUrl!).filter(Boolean));
+          setCategoryBanners((current) =>
+            current.length ? current : diskCached,
+          );
+          void ExpoImage.prefetch(
+            diskCached.map((banner) => banner.imageUrl!).filter(Boolean),
+          );
         });
       }
 
@@ -2266,21 +2367,42 @@ export default function HomeScreen() {
           .filter((item: any) => {
             if (!item?._id || item.isActive !== true) return false;
             if (item.placement && item.placement !== "category") return false;
-            const itemCategoryId = typeof item.categoryId === "object" ? item.categoryId?._id : item.categoryId;
-            if (itemCategoryId && String(itemCategoryId) !== String(categoryId)) return false;
-            const start = item.startDate ? new Date(item.startDate).getTime() : null;
-            const finish = item.endDate ? new Date(item.endDate).getTime() : null;
-            if (start !== null && (!Number.isFinite(start) || start > now)) return false;
-            if (finish !== null && (!Number.isFinite(finish) || finish < now)) return false;
+            const itemCategoryId =
+              typeof item.categoryId === "object"
+                ? item.categoryId?._id
+                : item.categoryId;
+            if (itemCategoryId && String(itemCategoryId) !== String(categoryId))
+              return false;
+            const start = item.startDate
+              ? new Date(item.startDate).getTime()
+              : null;
+            const finish = item.endDate
+              ? new Date(item.endDate).getTime()
+              : null;
+            if (start !== null && (!Number.isFinite(start) || start > now))
+              return false;
+            if (finish !== null && (!Number.isFinite(finish) || finish < now))
+              return false;
             return true;
           })
-          .sort((a: any, b: any) => Number(b.priority ?? 0) - Number(a.priority ?? 0));
+          .sort(
+            (a: any, b: any) =>
+              Number(b.priority ?? 0) - Number(a.priority ?? 0),
+          );
 
         const normalizedBanners: HomeBanner[] = eligible
           .map((item: any) => {
-            const mobileImageUrl = typeof item.mobileImage === "string" ? item.mobileImage : item.mobileImage?.url;
-            const desktopImageUrl = typeof item.image === "string" ? item.image : item.image?.url;
-            const imageUrl = mobileImageUrl || desktopImageUrl || item.imageUrl || item.bannerImage;
+            const mobileImageUrl =
+              typeof item.mobileImage === "string"
+                ? item.mobileImage
+                : item.mobileImage?.url;
+            const desktopImageUrl =
+              typeof item.image === "string" ? item.image : item.image?.url;
+            const imageUrl =
+              mobileImageUrl ||
+              desktopImageUrl ||
+              item.imageUrl ||
+              item.bannerImage;
             if (typeof imageUrl !== "string" || !imageUrl.trim()) return null;
             return {
               id: String(item._id),
@@ -2300,8 +2422,13 @@ export default function HomeScreen() {
           return;
         }
         categoryBannerMemoryCache.set(categoryId, normalizedBanners);
-        void ExpoImage.prefetch(normalizedBanners.map((banner) => banner.imageUrl!).filter(Boolean));
-        void writeHomeCache(categoryBannerStorageKey(categoryId), normalizedBanners);
+        void ExpoImage.prefetch(
+          normalizedBanners.map((banner) => banner.imageUrl!).filter(Boolean),
+        );
+        void writeHomeCache(
+          categoryBannerStorageKey(categoryId),
+          normalizedBanners,
+        );
         if (isCurrent) {
           categoryBannerIndexRef.current = 0;
           setCategoryBannerIndex(0);
@@ -2309,8 +2436,12 @@ export default function HomeScreen() {
           categoryBannerRef.current?.scrollTo({ x: 0, y: 0, animated: false });
         }
       } catch (error: any) {
-        console.log("CATEGORY BANNERS API ERROR:", error?.response?.data || error?.message);
-        if (isCurrent) setCategoryBanners(categoryBannerMemoryCache.get(categoryId) ?? []);
+        console.log(
+          "CATEGORY BANNERS API ERROR:",
+          error?.response?.data || error?.message,
+        );
+        if (isCurrent)
+          setCategoryBanners(categoryBannerMemoryCache.get(categoryId) ?? []);
       }
     };
 
@@ -2319,7 +2450,6 @@ export default function HomeScreen() {
       isCurrent = false;
     };
   }, [selectedCategory]);
-
 
   // Fetch only banners eligible for the Home main placement.
   // Show cached banners immediately; refresh the list and images in the background.
@@ -3872,7 +4002,16 @@ export default function HomeScreen() {
     const items = shelfProducts[key].slice(0, 10);
     if (items.length === 0) return null;
     return (
-      <View style={s.shelf} key={key}>
+      <Reanimated.View
+        key={key}
+        entering={FadeInDown.delay(
+          (Object.keys(EMPTY_HOME_SHELVES) as ShelfKey[]).indexOf(key) * 65,
+        )
+          .duration(420)
+          .springify()
+          .damping(18)}
+        style={s.shelf}
+      >
         <SectionHeader
           title={title}
           subtitle={subtitle}
@@ -3895,7 +4034,7 @@ export default function HomeScreen() {
           updateCellsBatchingPeriod={30}
           removeClippedSubviews={false}
         />
-      </View>
+      </Reanimated.View>
     );
   };
 
@@ -4692,11 +4831,16 @@ export default function HomeScreen() {
                       ))}
                     </View>
                   ) : sortedResults.length > 0 ? (
-                    <View style={s.grid}>
+                    <Reanimated.View
+                      entering={FadeInDown.duration(360)
+                        .springify()
+                        .damping(18)}
+                      style={s.grid}
+                    >
                       {sortedResults
                         .slice(0, 30)
                         .map((p, i) => renderCard(p, gridCardW, i))}
-                    </View>
+                    </Reanimated.View>
                   ) : (
                     <View style={s.empty}>
                       <CachedImage
@@ -4901,7 +5045,12 @@ export default function HomeScreen() {
                                 ]}
                               >
                                 {categoryBanners.length > 0 ? (
-                                  <View style={{ marginHorizontal: GUTTER, marginBottom: 14 }}>
+                                  <View
+                                    style={{
+                                      marginHorizontal: GUTTER,
+                                      marginBottom: 14,
+                                    }}
+                                  >
                                     <ScrollView
                                       ref={categoryBannerRef}
                                       horizontal
@@ -4917,17 +5066,40 @@ export default function HomeScreen() {
                                       showsHorizontalScrollIndicator={false}
                                       scrollEventThrottle={16}
                                       onMomentumScrollEnd={(event) => {
-                                        const slideWidth = screenWidth - GUTTER * 2;
-                                        const nextIndex = Math.max(0, Math.min(Math.round(event.nativeEvent.contentOffset.x / slideWidth), categoryBanners.length - 1));
-                                        categoryBannerIndexRef.current = nextIndex;
+                                        const slideWidth =
+                                          screenWidth - GUTTER * 2;
+                                        const nextIndex = Math.max(
+                                          0,
+                                          Math.min(
+                                            Math.round(
+                                              event.nativeEvent.contentOffset
+                                                .x / slideWidth,
+                                            ),
+                                            categoryBanners.length - 1,
+                                          ),
+                                        );
+                                        categoryBannerIndexRef.current =
+                                          nextIndex;
                                         setCategoryBannerIndex(nextIndex);
                                       }}
                                     >
                                       {categoryBanners.map((banner, index) => (
                                         <Pressable
-                                          key={banner.id || `category-banner-${index}`}
-                                          onPress={() => handleBannerPress(banner)}
-                                          style={({ pressed }) => [s.banner, { height: bannerHeight, width: screenWidth - GUTTER * 2 }, pressed && { opacity: 0.96 }]}
+                                          key={
+                                            banner.id ||
+                                            `category-banner-${index}`
+                                          }
+                                          onPress={() =>
+                                            handleBannerPress(banner)
+                                          }
+                                          style={({ pressed }) => [
+                                            s.banner,
+                                            {
+                                              height: bannerHeight,
+                                              width: screenWidth - GUTTER * 2,
+                                            },
+                                            pressed && { opacity: 0.96 },
+                                          ]}
                                           accessibilityRole="button"
                                           accessibilityLabel={banner.label}
                                         >
@@ -4935,10 +5107,17 @@ export default function HomeScreen() {
                                             source={{ uri: banner.imageUrl! }}
                                             style={s.bannerImage}
                                             resizeMode="cover"
-                                            priority={index === 0 ? "high" : "normal"}
+                                            priority={
+                                              index === 0 ? "high" : "normal"
+                                            }
                                             transition={80}
                                             onError={() => {
-                                              setCategoryBanners((current) => current.filter((item) => item.id !== banner.id));
+                                              setCategoryBanners((current) =>
+                                                current.filter(
+                                                  (item) =>
+                                                    item.id !== banner.id,
+                                                ),
+                                              );
                                             }}
                                           />
                                         </Pressable>
@@ -8991,46 +9170,45 @@ const s = StyleSheet.create({
     borderColor: "rgba(99,102,241,0.16)",
   },
 
+  catTile: {
+    width: 56,
+    height: 56,
+    borderRadius: 18,
+    overflow: "hidden",
+    alignItems: "center",
+    justifyContent: "center",
+    backgroundColor: "#F3F4FA",
+    borderWidth: 1,
+    borderColor: "#EEF0F7",
+    padding: 3,
+    elevation: 1,
+    shadowColor: "#27346B",
+    shadowOffset: { width: 0, height: 2 },
+    shadowOpacity: 0.045,
+    shadowRadius: 4,
+  },
 
-catTile: {
-  width: 56,
-  height: 56,
-  borderRadius: 18,
-  overflow: "hidden",
-  alignItems: "center",
-  justifyContent: "center",
-  backgroundColor: "#F3F4FA",
-  borderWidth: 1,
-  borderColor: "#EEF0F7",
-  padding: 3,
-  elevation: 1,
-  shadowColor: "#27346B",
-  shadowOffset: { width: 0, height: 2 },
-  shadowOpacity: 0.045,
-  shadowRadius: 4,
-},
+  catTileCompact: {
+    width: 30,
+    height: 30,
+    borderRadius: 10,
+    overflow: "hidden",
+    alignItems: "center",
+    justifyContent: "center",
+    borderWidth: 1,
+    borderColor: "rgba(99,102,241,0.14)",
+    padding: 2,
+  },
 
-catTileCompact: {
-  width: 30,
-  height: 30,
-  borderRadius: 10,
-  overflow: "hidden",
-  alignItems: "center",
-  justifyContent: "center",
-  borderWidth: 1,
-  borderColor: "rgba(99,102,241,0.14)",
-  padding: 2,
-},
+  catImage: {
+    width: "100%",
+    height: "100%",
+  },
 
-catImage: {
-  width: "100%",
-  height: "100%",
-},
-
-catImageCompact: {
-  width: "100%",
-  height: "100%",
-},
+  catImageCompact: {
+    width: "100%",
+    height: "100%",
+  },
 
   catFallbackIcon: {
     fontSize: 23,

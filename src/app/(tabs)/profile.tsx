@@ -1,6 +1,7 @@
-
 import { Ionicons } from "@expo/vector-icons";
 import AsyncStorage from "@react-native-async-storage/async-storage";
+import { LinearGradient } from "expo-linear-gradient";
+import Constants from "expo-constants";
 import { router } from "expo-router";
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import {
@@ -17,8 +18,6 @@ import {
   View,
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
-import { LinearGradient } from "expo-linear-gradient";
-
 import api from "../../api/api";
 import { useAuth } from "../../hooks/useAuth";
 import { colors } from "../../theme/colors";
@@ -161,8 +160,7 @@ function ProfileSkeleton() {
       <View style={styles.fixedHeaderContainer}>
         <View style={styles.brandHeader}>
           <View style={styles.brandHeaderLeft}>
-            <Skeleton width={36} height={36} radius={11} />
-            <Skeleton width={92} height={25} radius={6} />
+            <Skeleton width={132} height={42} radius={8} />
           </View>
           <Skeleton width={40} height={40} radius={13} />
         </View>
@@ -282,6 +280,7 @@ export default function ProfileScreen() {
   const [logoutModalVisible, setLogoutModalVisible] = useState(false);
   const [loggingOut, setLoggingOut] = useState(false);
   const { logout } = useAuth();
+  const appVersion = Constants.expoConfig?.version ?? "1.0.0";
   const loadProfile = useCallback(async () => {
     try {
       const response = await api.get("/auth/me");
@@ -491,10 +490,12 @@ export default function ProfileScreen() {
       <View style={styles.fixedHeaderContainer}>
         <View style={styles.brandHeader}>
           <View style={styles.brandHeaderLeft}>
-            <View style={styles.brandBag}>
-              <Ionicons name="bag-handle" size={24} color="#3730A3" />
-            </View>
-            <Text style={styles.brandHeaderTitle}>OdiKart</Text>
+            <Image
+              source={require("../../../assets/images/splash-icon.png")}
+              style={styles.brandHeaderLogo}
+              resizeMode="contain"
+              accessibilityLabel="Odikart"
+            />
           </View>
           <Pressable
             style={styles.headerIconButton}
@@ -753,16 +754,14 @@ export default function ProfileScreen() {
           <Ionicons name="log-out-outline" size={19} color="#E11D48" />
           <Text style={styles.logoutText}>Log out</Text>
         </Pressable>
-        <Text style={styles.versionText}>OdiKart • v1.0.0</Text>
+        <Text style={styles.versionText}>OdiKart • v{appVersion}</Text>
         <View style={styles.brandFooter}>
-          <View style={styles.brandMark}>
-            <Ionicons
-              name="bag-handle-outline"
-              size={24}
-              color={colors.primary}
-            />
-          </View>
-          <Text style={styles.brandName}>OdiKart</Text>
+          <Image
+            source={require("../../../assets/images/splash-icon.png")}
+            style={styles.brandFooterLogo}
+            resizeMode="contain"
+            accessibilityLabel="Odikart"
+          />
           <Text style={styles.brandTagline}>Shop local. Shop smarter.</Text>
           <Text style={styles.footerText}>
             Thank you for shopping with OdiKart
@@ -1551,6 +1550,16 @@ const styles = StyleSheet.create({
     flexDirection: "row",
     alignItems: "center",
     gap: 8,
+  },
+  brandHeaderLogo: {
+    width: 80,
+    marginLeft: 9,
+    height: 48,
+  },
+  brandFooterLogo: {
+    width: 69,
+    height: 52,
+    marginBottom: 8,
   },
   brandBag: {
     width: 36,
