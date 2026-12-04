@@ -42,4 +42,5 @@ example
 /ios
 credentials.json
 android/keystores/
-android/app/src/main/AndroidManifest.xml
+/android/app/src/main/AndroidManifest.xml
+/app.json
